@@ -29,7 +29,7 @@ SKIP = {'.DS_Store'}
 # Parts of src/ that belong to the website alone: the homepage's worked example
 # and the serif its headlines use. The extension shows neither (its type is
 # Inter, which it carries), so they stay out of the package.
-WEBSITE_ONLY = {'src/site', 'src/fonts/source-serif-4-latin-opsz-normal.woff2', 'src/fonts/source-serif-4-LICENSE.txt'}
+WEBSITE_ONLY = {'src/site', 'src/fonts/atkinson-next-latin-wght-normal.woff2', 'src/fonts/atkinson-next-latin-ext-wght-normal.woff2', 'src/fonts/atkinson-next-LICENSE.txt'}
 
 
 # What goes in the package: the manifest, the icons, and everything under src/.

@@ -1149,28 +1149,22 @@ CLAIMS = [
          None if 'data-netlify="true"' in read(root, 'contact.html') and re.search(r'<form[^>]+action="/thanks"', read(root, 'contact.html'))
          else 'the contact form no longer posts as a Netlify form'))]),
 
-    ('home-table-matches', 'The homepage summary says the same things: no ads, nothing sold, chats stay here',
+    ('home-table-matches', 'The homepage says it has no ads and sells nothing; the table says chats stay here',
      [('index.html', "never sells or rents anything about you"),
-      ('index.html', 'your chats stay in this browser until you delete them or sign out, never in your account')],
+      (PRIVACY, 'your chats stay in this browser until you delete them or sign out, never in your account')],
      [has('src/lib/chats.js', r'localStorage\.setItem'), proof_calendar_link_not_synced]),
 
-    # The homepage's four statements about your data (the "principles" over its table).
-    ('home-download-delete', 'You can download your plan or delete it, from Account',
-     [('index.html', 'in account, download my data saves it as a file you can keep'),
-      ('index.html', 'delete my data erases it')],
-     [has('src/panel/views/account.js', r"row\('account-export', I\.file, 'Download my data'"),
-      has('src/panel/views/account.js', r"'Delete account' : 'Delete my data'"),
-      proof_delete_wipes_browser]),
+    # The homepage's short version of the privacy policy.
     ('home-crew-sees-shared', 'A partner or a club sees only check-ins for the activities you share, with these details',
-     [('index.html', 'a partner or a club sees your name and your check-ins for the activities you choose: the activity, how long, how it went and any note')],
+     [('index.html', 'partners and clubs see only the check-ins you share'),
+      (PRIVACY, 'your accountability partner or club: your name, the activity, how long, how it went and any note')],
      [has('src/lib/sync.js', r'share: async \(checkin, commitment\) => \{\s*if \(!commitment\?\.share\) return;'),
       has('src/lib/sync.js', r'title: String\(commitment\.title.*?minutes: Math\.min\(1440, checkin\.minutes\), feel: checkin\.feel, note: ')]),
-    ('home-email-stays', "Email is read on the student's computer and is not sent to Cadence or to an AI company",
-     [('index.html', 'gmail is read in the chrome extension, on your computer'),
-      ('index.html', "your email isn't sent to cadence or to any ai company")],
+    ('home-email-stays', "Email is not sent to Cadence or to an AI company",
+     [('index.html', "your email isn't sent to cadence or to any ai company")],
      [proof_gmail_direct, proof_mail_no_network, proof_assistant_email_off]),
     ('home-assistant-summary', 'What you tell the assistant goes to the AI company with a summary of your week',
-     [('index.html', 'your message goes to the ai company that answers it, with a summary of your week')],
+     [('index.html', 'a message to the assistant goes to the ai company that answers it, with a summary of your week')],
      [has('src/lib/agentllm.js', r'<plan>\$\{JSON\.stringify\(\{ \.\.\.planView\(working, now\)')]),
 
     ('gmail-read-only', 'Gmail is read with a read-only permission; Cadence cannot send, delete or change email',
@@ -1423,14 +1417,15 @@ def lock_status(root=ROOT):
 
 
 def accept(root=ROOT):
-    """Record the current data surface. Refuses unless the privacy page's date was changed since the last record."""
+    """Record the current data surface. Refuses unless the privacy page's date was changed since the last record
+    (policy_date), or since the page was last reworded without any change to the data (page_date)."""
     path = root / 'claims.lock.json'
     date = policy_date(root)
     if not date:
         return 'privacy.html has no "Last updated" date'
     ok, _ = lock_status(root)
     old = json.loads(path.read_text()) if path.is_file() else {}
-    if not ok and old and old.get('policy_date') == date:
+    if not ok and old and date in (old.get('policy_date'), old.get('page_date')):
         return ('the data surface changed but the privacy page still has the date it had at the last review '
                 f'({date}). Review privacy.html, change what it says and its date, then accept.')
     s = surface(root)

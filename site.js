@@ -36,7 +36,7 @@ const store = {
 
 // The date the public pages last changed. scripts/prelaunch_check.py fails if
 // this is older than the newest commit that touched them, so it cannot rot.
-const SITE_UPDATED = '2026-11-19';
+const SITE_UPDATED = '2026-11-30';
 
 const ICON = {
   search: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>',
@@ -458,6 +458,8 @@ function initEnquiry() {
 
 /** The buttons that sit in the corner: back to the top, and the way to the contact page. */
 function initFloaters() {
+  // Not on the homepage: its header keeps the one button, and Contact is in the footer.
+  if ($('.nav-home')) return;
   // The way to the contact page, except on the contact pages themselves.
   const onContact = /\/(contact|thanks)$/.test(pathKey(location.pathname));
   const box = document.createElement('div');

@@ -15,25 +15,17 @@ says what they are for, so a change can be checked against them.
 | `--text`, `--text-2`, `--muted` | `#1c1b19`, `#55514c`, `#736e68` | Text. `--muted` is 5:1 on white and is the lightest text allowed |
 | `--accent` | `#f0712b` | The one orange: primary buttons, the current tab, today |
 | `--accent-strong` | `#c2410c` | Orange that has to be read as text or found as a line: the app's links, the calendar's now line |
-| `--blue`, `--blue-ink`, `--blue-soft` | `#1d3c9c`, `#1d3c9c`, `#eef2fc` (dark `#1c2d6e`, `#a9bcf5`, `#1b2340`) | Blue, the brand: the homepage's stage, links on the public pages, the focus ring everywhere (`--ring`), a pressed toggle, the step numbers of the homepage example |
 | `--on-accent` | `#1c1b19` | Text on an orange fill (5.8:1; white would be 3:1) |
 | `--green`, `--amber`, `--red` | | Done, careful, wrong. Never decoration |
 | `--k-school`, `--k-event`, `--k-activity`, `--k-work` | grey, blue, green, orange | What kind of thing is on a calendar |
 | `--a-practice` ... `--a-custom` | one per kind of activity | Which activity: its ring, its icon, its block on Today |
-| `--stage` | `var(--blue)` | The homepage only: the evening-blue field of the first screen and the closing call, where the live app sits. Never a button |
-| `--band` | `#f7f6f4` | The homepage only: every other section, so colour, not a rule, marks where one ends |
 
 Colour says one of five things: what you can do next and what Cadence planned
 (orange), what state something is in (green, amber, red), what kind of time it
 is (the four `--k` colours, on the calendar), which activity it is (the `--a`
 colours, by kind of activity, chosen so none is the blue of an event, the
-orange of homework or the grey of school), or that it is Cadence itself or
-something you can follow or have chosen (the brand blue). A friend's avatar is
+orange of homework or the grey of school). In the app the focus ring is a dark blue. A friend's avatar is
 tinted with their own colour. Courses are not given colours of their own.
-
-Blue and orange never fill large areas side by side: the stage is blue with
-one orange button on it, and inside a section blue is only ever a line, a
-link or a small tint.
 
 ### The loud part
 
@@ -61,42 +53,37 @@ dark page never flashes white.
 - Dark is for screens. The dark block sits inside `@media screen`, so
   anything printed uses the light values.
 
+## The public pages
+
+The landing page and the documents have rules of their own (`site.css`):
+
+- One typeface, **Atkinson Hyperlegible Next**, for headings and text, self-hosted
+  in `src/fonts` under the SIL Open Font License. Headings are 700 or 800 with
+  tight tracking. The scale is uneven on purpose: one very large line, then a
+  long drop, and section titles that differ in size.
+- One off-white base and one accent, the orange, in two or three places on a
+  screen. No blue, no bands: sections are told apart by space and shape.
+- One corner, 2px, everywhere. A rule or space before a box. No hover lifts and
+  nothing that moves on scroll.
+- The landing page has six sections at most: Sam's week, close to full width
+  under the headline; activities, over the live app; the assistant, one narrow
+  column; Fiona's week with how it decides; five questions beside three lines on
+  privacy; and who made it. The full table of what goes where is in `privacy.html`.
+- Its header is the name, three links and one button. No search, theme switch,
+  menu, floating buttons or phone bar. `prelaunch_check.py` holds the typeface,
+  the header and the section count.
+
+The app keeps **Inter** for everything, as below.
+
 ## Type
-
-Two typefaces, each with one job, both served from this site (`src/fonts`,
-variable `.woff2` files under the SIL Open Font License, licences beside
-them). Nothing is fetched from a third party, the security policy allows
-fonts from this site only, and the extension carries Inter (the only face
-the app uses), so it works offline. The serif stays on the website.
-
-- **Source Serif 4** sets the few headlines that speak for Cadence: the
-  homepage's first line, its section titles, the closing call and a
-  document's title (`h1`, `h2` on the public pages, `--serif`), and the four
-  short statements about your data on the homepage (`.principle`,
-  `--t-statement`). It is the editorial voice, so it is used sparingly: never
-  in the app, and never on a button, a label, a field, a time or a list of
-  data. Its optical sizes are in
-  the file, so large lines get the display cut by themselves.
-- **Inter** sets everything else: body text, navigation, buttons, fields,
-  the planner, the calendar, every time and number (`--font`). Headings
-  inside a section (`h3`) are Inter 600, so the serif stays rare.
-
-Each falls back to the nearest face already on the device (Charter or
-Georgia; the system sans-serif), with `font-display: swap`, so text is never
-invisible while a font loads. The homepage preloads the serif because its
-first line is the largest thing on the first screen.
 
 Three sizes for text: 12px for meta (timestamps, helper text, keys), 14px for
 the interface, 16px for anything read as a sentence and for every field; the
-public pages add 18px for a lead. Above that the app steps by 1.125. On the
-public pages a sub-heading is Inter 600 at 18px, a section title is the
-serif at 30 to 40px and the homepage's first line 40 to 56px, both growing
-with the window between a phone and a laptop.
+public pages add 18px for a lead. Above that the app steps by 1.125. 
 
 Three weights for text: 400, 500, 600. In the app, display type (the
 greeting, page titles, the title of the next thing to do) is Inter at 650
-with tight tracking (`--display-weight`, `--display-track`). The serif
-headlines are 600 for the first line and 500 for section titles. Hierarchy
+with tight tracking (`--display-weight`, `--display-track`). Hierarchy
 comes from size and colour before weight. Times and counts use tabular
 figures so columns of them line up.
 
@@ -187,7 +174,7 @@ None of the three is an animation: each is either there or not.
 - Below 768px: one column, tabs along the bottom. This is the extension panel (440px) and the website on a phone.
 - From 768px: header, a row of tabs, the page, and up to two panes on the right.
 - The header and tab row span the window. What is inside them is kept to 1280px by a gutter measured from the window, so the header's left edge and the page's left edge are the same line.
-- The homepage's live app stands on the stage at every width, as a tall phone-layout screen (420px at most): under the words on a phone, and from 768px on the right, half and half with the words.
+- The homepage's live app sits in the activities section, at most 1160px wide, so it is the desktop layout on a wide screen and the phone layout on a phone.
 - The public header has three widths. On a phone: the name, the main button and a menu. From 768px: search, the theme and both buttons join it, and the links stay in the menu. From 1080px the links are written out and the menu goes. A header never wraps onto a second line; when something does not fit, it moves into the menu.
 - Every public page below the homepage starts with breadcrumbs (Home, then the page). The last one is where you are and is not a link.
 - A primary action is never on screen twice. On the homepage on a phone that is one of: the buttons at the top, the bar at the bottom, the buttons at the end.

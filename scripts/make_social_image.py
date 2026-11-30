@@ -119,7 +119,7 @@ def main():
 
     headline = font(56, 'Semibold')
     y = 208
-    for line in ('Homework', 'has Canvas.', 'Your activities', 'have Cadence.'):
+    for line in ('The college essay', 'you keep putting', 'off is on Tuesday', 'at 3:20.'):
         d.text((px(pad), px(y)), line, font=headline, fill=TEXT, anchor='ls')
         y += 64
     sub = font(26, 'Regular')

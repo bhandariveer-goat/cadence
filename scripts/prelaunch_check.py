@@ -115,7 +115,7 @@ missing = [url for sheet, url in faces if not face_file(sheet, url).resolve().is
 outside = [name for name in PAGES + ['site.css', 'src/panel/panel.css'] if re.search(r'fonts\.googleapis|fonts\.gstatic|use\.typekit|fonts\.bunny', read(name))]
 check('Fonts are served from this site', bool(faces) and not missing and not outside,
       f'missing: {missing}' if missing else f'loaded from elsewhere: {outside}' if outside else 'no @font-face found')
-check('The font licences ship with the fonts', all((ROOT / 'src/fonts' / f).is_file() for f in ('inter-LICENSE.txt', 'source-serif-4-LICENSE.txt')))
+check('The font licences ship with the fonts', all((ROOT / 'src/fonts' / f).is_file() for f in ('inter-LICENSE.txt', 'atkinson-next-LICENSE.txt')))
 
 for needle in ('privacy.html', 'terms.html'):
     check(f'Homepage links {needle}', needle in read('index.html'))
@@ -375,7 +375,15 @@ check('The homepage has its main button in the first screenful',
       any('primary' in a and re.search(r'href="/?app(\.html)?"', a) for a in hero_links))
 site_js = without_comments(read('site.js'))
 check('The homepage keeps its buttons in reach on a phone',
-      bool(re.search(r'<div\b[^>]*data-cta-bar', home)) and 'function initCtaBar' in site_js and re.search(r'^initCtaBar\(\);', site_js, re.M) is not None)
+      bool(re.search(r'<header class="nav nav-home">.*?<div class="actions">\s*<a class="btn[^"]*" href="/app\.html">Open Cadence</a>', home, re.S))
+      and re.search(r'max-width: 639\.98px\) \{[^}]*\} \.nav-home \.actions \.btn\.plain \{ display: inline-flex', read('site.css')) is not None)
+# The landing page's own rules: one typeface, a short header, six sections, no bands.
+families = set(re.findall(r'@font-face \{\s*font-family: "([^"]+)"', read('site.css')))
+check('The public pages load one typeface', len(families) == 1, f'{sorted(families)}')
+header = home[home.find('<header'):home.find('</header>')]
+check('The homepage header is the name, at most three links and one button, with no icon buttons',
+      len(re.findall(r'<nav class="links".*?</nav>', header, re.S)) == 1 and header.count('<a href="#') <= 3 and header.count('class="btn') == 1 and '<button' not in header)
+check('The homepage has at most six sections and none on a band', home.count('<section') <= 6 and 'class="band"' not in home)
 faq = (re.search(r'<div class="faq-list">(.*?)</section>', home, re.S) or [None, ''])[1]
 questions = len(re.findall(r'<details\b[^>]*>\s*<summary\b', faq))
 check('The homepage answers at least five questions', questions >= 5, f'{questions} found')

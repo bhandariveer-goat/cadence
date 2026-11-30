@@ -40,7 +40,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SOCIAL_IMAGE = '/icons/social.png'
-SOCIAL_ALT = 'Cadence. Homework has Canvas. Your activities have Cadence. Practice, clubs, a job and essays, planned alongside your homework, beside a week with school, events, activities and planned work.'
+SOCIAL_ALT = 'Cadence. The college essay you keep putting off is on Tuesday at 3:20. Practice, clubs, a job and essays, planned alongside your homework, beside a week with school, events, activities and planned work.'
 
 # Every page there is. `address` is the clean one people and search engines
 # should use (netlify.toml serves each file at it). `listed` pages are the
