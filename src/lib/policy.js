@@ -12,11 +12,7 @@
 // changed after this date, so a change like that cannot ship unannounced: move
 // the date and say what changed.
 
-import { CONFIG } from '../config.js';
-const GMAIL = 'The Chrome extension can now read your Gmail on your computer, only if you choose to, and add the events it finds to your calendar. Your email is not sent to Cadence or to any AI company.';
-const USAGE = ' Cadence now also records, with a random ID and no name, which screens you use and for how long, which buttons you press, and where setup and the tour are skipped, so it can be made easier to use. Never what you type, your plan or anything from email. You can turn it off in Account.';
-
 export const POLICY_CHANGE = {
-  date: '2026-11-12',
-  what: CONFIG.site?.countUsage ? GMAIL + USAGE : GMAIL
+  date: '2026-12-07',
+  what: 'Sign-in emails are now delivered by Resend, an email sending service, which receives your email address and the email with your code.'
 };
