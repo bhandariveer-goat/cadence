@@ -38,7 +38,7 @@ const resetExt = () => {
 };
 resetExt();
 window.__ext.handler = (msg, sender) => Share.answerSite(msg, sender, {
-  origin: 'https://cadenceaiplanning.netlify.app', version: '0.3.0',
+  origin: 'https://cadencestudy.com', version: '0.3.0',
   loadState: async () => structuredClone(ext), update: async (fn) => { const s = structuredClone(ext); ext = fn(s) || s; return ext; }
 });
 

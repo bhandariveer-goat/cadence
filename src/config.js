@@ -67,9 +67,10 @@ export const CONFIG = {
   // sitemap.xml), so the pages are complete before any script runs.
   site: {
     name: 'Cadence',
-    // Where the site lives, with no https:// and no slash. The Netlify
-    // address for now; replace it with the custom domain when there is one.
-    domain: 'cadenceaiplanning.netlify.app',
+    // Where the site lives, with no https:// and no slash. It must also be
+    // named in manifest.json (externally_connectable), or the website cannot
+    // reach the extension.
+    domain: 'cadencestudy.com',
     operator: 'Veer Bhandari',
     contactEmail: 'cadenceaiplanner@gmail.com',
     // The promise on the contact page: "We reply within ___." Written so it

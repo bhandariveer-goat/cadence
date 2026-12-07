@@ -281,7 +281,7 @@ window.fetch = async (input, init = {}) => {
 const ID = '3f2504e0-4f89-41d3-9a0c-0305e82c3301';
 // A browser will not let a script set the Origin header on a Request, so the
 // handler is given a plain request with the headers a server would see.
-const call = (body, { method = 'POST', origin = 'https://cadenceaiplanning.netlify.app', raw = null, site = 'https://cadenceaiplanning.netlify.app/api/metric' } = {}) => {
+const call = (body, { method = 'POST', origin = 'https://cadencestudy.com', raw = null, site = 'https://cadencestudy.com/api/metric' } = {}) => {
   const headers = { 'content-type': 'application/json', ...(origin ? { origin } : {}) };
   return fn({ method, url: site, headers: { get: (k) => headers[String(k).toLowerCase()] ?? null }, text: async () => (raw ?? JSON.stringify(body)) });
 };

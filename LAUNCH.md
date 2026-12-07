@@ -97,9 +97,9 @@ its address and publishable key are in `src/config.js`. What is left is 3b and
 
 Authentication → URL Configuration:
 
-- Site URL: `https://cadenceaiplanning.netlify.app/app` (your own domain
+- Site URL: `https://cadencestudy.com/app` (your own domain
   instead, once you have one).
-- Redirect URLs: add `https://cadenceaiplanning.netlify.app/**`. While you
+- Redirect URLs: add `https://cadencestudy.com/**`. While you
   test on this computer also add `http://localhost:8123/**`.
 
 When you move to a custom domain (step 1), change both. A sign-in link that

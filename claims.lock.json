@@ -1,5 +1,5 @@
 {
- "fingerprint": "44732d3b8cb9475c10b7c16d7e38a08044a98570884d0188151248d3e66fb083",
+ "fingerprint": "ea65a51648e7bab9b02b755d74745027605da4e65ee4b3e1ffca766c71f996ec",
  "page_date": "2026-11-30",
  "policy_date": "2026-11-12",
  "surface": {
@@ -62,7 +62,7 @@
    "visit_counts": "day date not null default current_date, source text not null default '', medium text not null default '', campaign text not null default '', count int not null default 0, primary key (day, source, medium, campaign)"
   },
   "web_pages_that_can_ask_the_extension": [
-   "https://cadenceaiplanning.netlify.app/*"
+   "the site itself (site.domain in src/config.js)"
   ]
  }
 }

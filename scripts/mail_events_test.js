@@ -459,7 +459,7 @@ group('The assistant never sees email events (actual request bodies)');
 // ------------------------------------------------------- the website bridge
 group('What the extension tells the website (lib/mailShare.js)');
 {
-  const ORIGIN = Share.siteOrigin('cadenceaiplanning.netlify.app');
+  const ORIGIN = Share.siteOrigin('cadencestudy.com');
   const base = () => {
     const st = structuredClone(DEFAULT_STATE);
     st.gmail = { enabled: true, email: 'student@gmail.com', error: null, lastRead: null };
@@ -472,9 +472,9 @@ group('What the extension tells the website (lib/mailShare.js)');
   const site = { origin: ORIGIN };
 
   await test('only the exact site origin gets an answer', async () => {
-    eq(ORIGIN, 'https://cadenceaiplanning.netlify.app');
+    eq(ORIGIN, 'https://cadencestudy.com');
     eq(Share.siteOrigin('evil.com/path'), '');
-    for (const origin of ['https://evil.example', 'http://cadenceaiplanning.netlify.app', 'https://x.cadenceaiplanning.netlify.app', 'https://cadenceaiplanning.netlify.app.evil.com', 'chrome-extension://abcdefghijklmnop', undefined]) {
+    for (const origin of ['https://evil.example', 'http://cadencestudy.com', 'https://x.cadencestudy.com', 'https://cadencestudy.com.evil.com', 'chrome-extension://abcdefghijklmnop', undefined]) {
       eq(await Share.answerSite({ type: 'cadence:mail-events' }, { origin }, deps), null, `origin ${origin}`);
     }
   });

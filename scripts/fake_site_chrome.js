@@ -16,7 +16,7 @@
           try { cb(reply); } finally { window.chrome.runtime.lastError = null; }
         }, delay);
         if (!window.__ext.reachable || !window.__ext.handler) return finish(undefined, 'Could not establish connection. Receiving end does not exist.');
-        Promise.resolve(window.__ext.handler(JSON.parse(JSON.stringify(message)), { origin: location.protocol === 'http:' ? 'https://cadenceaiplanning.netlify.app' : location.origin }))
+        Promise.resolve(window.__ext.handler(JSON.parse(JSON.stringify(message)), { origin: location.protocol === 'http:' ? 'https://cadencestudy.com' : location.origin }))
           .then((reply) => finish(reply || undefined, reply ? null : 'The message port closed before a response was received.'));
       }
     }

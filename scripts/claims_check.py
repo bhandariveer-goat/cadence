@@ -1356,6 +1356,9 @@ STORAGE_KEY = re.compile(r"""['"`](cadence\.[A-Za-z0-9_.${}-]+)['"`]""")
 HOST = re.compile(r'https://[a-z0-9.-]+\.[a-z]{2,}')
 
 
+OWN_SITE = 'the site itself (site.domain in src/config.js)'
+
+
 def surface(root):
     """Everything Cadence stores or talks to, as sorted lists that are easy to compare and to read in a diff."""
     keys, hosts = set(), set()
@@ -1375,8 +1378,13 @@ def surface(root):
         connectable = (json.loads(read(root, 'manifest.json') or '{}').get('externally_connectable') or {})
     except ValueError:
         connectable = {'unreadable': True}
+    # The site's own address (src/config.js site.domain) is recorded as "the
+    # site itself": moving Cadence to a new domain changes no one who receives
+    # anything. Any other address here, or a wider pattern, is a change.
+    d = re.search(r"domain:\s*'([^']+)'", read(root, 'src/config.js'))
+    own = f'https://{d.group(1)}/*' if d else None
     return {
-        'web_pages_that_can_ask_the_extension': sorted(connectable.get('matches') or []) + sorted(f'extension {i}' for i in connectable.get('ids') or []),
+        'web_pages_that_can_ask_the_extension': sorted(OWN_SITE if m == own else m for m in connectable.get('matches') or []) + sorted(f'extension {i}' for i in connectable.get('ids') or []),
         'storage_keys': sorted(keys),
         'outside_hosts': sorted(hosts),
         'tables': defs,
@@ -1532,7 +1540,7 @@ def selftest():
         ('the server reads email events', 'netlify/functions/agent.mjs', "const keys = { groq:", "const seen = body => body?.sources?.mail; const keys = { groq:", 'assistant-never-sees-mail'),
         ('email events go to Google Calendar', 'src/lib/replanner.js', 'export function pushableBlocks(st, { daysAhead = 21 } = {}) {', 'export function pushableBlocks(st, { daysAhead = 21 } = {}) { const extra = st.sources.mail;', 'mail-not-to-google-calendar'),
         ('disconnecting keeps the email events', 'src/panel/views/calendars.js', '    st.sources.mail = blankMail();\n  }, { edit: false });\n  let cancelled', '  }, { edit: false });\n  let cancelled', 'disconnect-deletes-mail'),
-        ('any site may ask the extension', 'manifest.json', '"https://cadenceaiplanning.netlify.app/*"', '"https://*/*"', 'bridge-only-own-site'),
+        ('any site may ask the extension', 'manifest.json', '"https://cadencestudy.com/*"', '"https://*/*"', 'bridge-only-own-site'),
         ('the extension stops checking the origin', 'src/background/service-worker.js', 'sender?.origin !== origin || ', '', 'bridge-only-own-site'),
         ('the website is sent the sender address', 'src/lib/mailShare.js', 'quote: m.quote, from: String(m.from', 'quote: m.quote, fromKey: m.fromKey, from: String(m.from', 'bridge-only-own-site'),
         ('the assistant may read email again', 'src/config.js', 'emailToAssistant: false,', 'emailToAssistant: true,', 'assistant-email-off'),
