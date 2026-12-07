@@ -116,6 +116,17 @@ alter table profiles add constraint profiles_sizes check (char_length(name) <= 1
 alter table clubs drop constraint if exists clubs_sizes;
 alter table clubs add constraint clubs_sizes check (char_length(name) <= 100 and char_length(code) <= 40
   and (commitment is null or (jsonb_typeof(commitment) = 'object' and octet_length(commitment::text) <= 4000)));
+-- A club's goal is shown to every member and added to their plans, so it has
+-- the shape the app reads (club_sessions below, crew.js weeklySessions): a
+-- whole number of times a week from 1 to 7, a title that is text, and a big
+-- day that is an object. "not valid" leaves clubs saved before this rule as
+-- they are (the app reads those safely); every new or changed club follows it.
+alter table clubs drop constraint if exists clubs_commitment_shape;
+alter table clubs add constraint clubs_commitment_shape check (commitment is null or (
+  (case when jsonb_typeof(commitment -> 'sessions') = 'number' then (commitment ->> 'sessions')::numeric in (1, 2, 3, 4, 5, 6, 7)
+        else commitment -> 'sessions' is null end)
+  and coalesce(jsonb_typeof(commitment -> 'title'), 'null') in ('string', 'null')
+  and coalesce(jsonb_typeof(commitment -> 'event'), 'null') in ('object', 'null'))) not valid;
 alter table invites drop constraint if exists invites_sizes;
 alter table invites add constraint invites_sizes check (char_length(code) <= 20);
 alter table checkins drop constraint if exists checkins_sizes;
@@ -182,6 +193,16 @@ language sql stable security definer set search_path = public as $$
     or exists (select 1 from club_members where user_id = other and club_id in (select my_club_ids()))
 $$;
 
+-- Who may send someone a nudge: their partner, or the leader of a club they
+-- are in (the teacher of a class). Being in the same club is not enough:
+-- anyone with a class code could otherwise message every student in it under
+-- any name.
+create or replace function may_nudge(other uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from partnerships where (user_a = auth.uid() and user_b = other) or (user_b = auth.uid() and user_a = other))
+    or exists (select 1 from club_members m join clubs c on c.id = m.club_id where m.user_id = other and c.leader = auth.uid())
+$$;
+
 -- ---------------------------------------------------------------- policies
 -- (select auth.uid()) rather than auth.uid(): the same value, but worked out
 -- once per request instead of once per row.
@@ -220,20 +241,27 @@ create policy "leaders edit clubs" on clubs for update using (leader = (select a
 
 drop policy if exists "see members of my clubs" on club_members;
 create policy "see members of my clubs" on club_members for select using (club_id in (select my_club_ids()));
+-- A member can leave. A leader leaves through leave_club(), which hands the
+-- club on first, so a club is never left without one.
 drop policy if exists "leave clubs" on club_members;
-create policy "leave clubs" on club_members for delete using (user_id = (select auth.uid()));
--- A leader can take someone out of their club. This reads clubs, not
+create policy "leave clubs" on club_members for delete using (
+  user_id = (select auth.uid()) and club_id not in (select id from clubs where leader = (select auth.uid())));
+-- A leader can take someone else out of their club. This reads clubs, not
 -- club_members, so the policy does not read its own table.
 drop policy if exists "leaders remove members" on club_members;
 create policy "leaders remove members" on club_members for delete using (
-  club_id in (select id from clubs where leader = (select auth.uid())));
+  user_id <> (select auth.uid()) and club_id in (select id from clubs where leader = (select auth.uid())));
 
 -- Your partners see every check-in you share. A club sees only the check-ins
--- for that club, so one club never sees what was meant for another.
+-- for that club, so one club never sees what was meant for another, and only
+-- while their author is still in it: someone who leaves or is taken out of a
+-- club takes their check-ins out of its sight (as crew.js and the privacy
+-- page say). Nothing stored changes, so rejoining shows them again.
 drop policy if exists "see connected check-ins" on checkins;
 create policy "see connected check-ins" on checkins for select using (
   user_id = (select auth.uid())
-  or (club_id is not null and club_id in (select my_club_ids()))
+  or (club_id is not null and club_id in (select my_club_ids())
+      and exists (select 1 from club_members m where m.club_id = checkins.club_id and m.user_id = checkins.user_id))
   or exists (select 1 from partnerships p
              where (p.user_a = (select auth.uid()) and p.user_b = checkins.user_id)
                 or (p.user_b = (select auth.uid()) and p.user_a = checkins.user_id)));
@@ -256,7 +284,7 @@ create policy "take back kudos" on kudos for delete using (from_user = (select a
 drop policy if exists "see my nudges" on nudges;
 create policy "see my nudges" on nudges for select using ((select auth.uid()) in (from_user, to_user));
 drop policy if exists "nudge connections" on nudges;
-create policy "nudge connections" on nudges for insert with check (from_user = (select auth.uid()) and is_connected(to_user));
+create policy "nudge connections" on nudges for insert with check (from_user = (select auth.uid()) and may_nudge(to_user));
 drop policy if exists "mark nudges seen" on nudges;
 create policy "mark nudges seen" on nudges for update using (to_user = (select auth.uid()));
 drop policy if exists "clear my nudges" on nudges;
@@ -310,9 +338,8 @@ create policy "not for anonymous accounts" on nudges as restrictive to authentic
 drop policy if exists "not for anonymous accounts" on club_posts;
 create policy "not for anonymous accounts" on club_posts as restrictive to authenticated
   using (not (select anonymous_account())) with check (not (select anonymous_account()));
-drop policy if exists "not for anonymous accounts" on planner_state;
-create policy "not for anonymous accounts" on planner_state as restrictive to authenticated
-  using (not (select anonymous_account())) with check (not (select anonymous_account()));
+-- planner_state gets the same policy where that table is made, further down:
+-- a policy on a table that does not exist yet stops a first run of this file.
 
 -- ------------------------------------------------------------ daily limits
 -- How many of each thing one account may add in a day. Checked as each row
@@ -341,6 +368,8 @@ begin
   elsif tg_table_name = 'invites' then
     select count(*) into n from invites where owner = new.owner and created_at > now() - interval '1 day';
     if n >= 100 then raise exception 'That is as many invite codes as one day allows'; end if;
+    -- An invite lasts two weeks (accept_invite); older ones are only clutter.
+    delete from invites where created_at < now() - interval '14 days';
   end if;
   return new;
 end $$;
@@ -490,10 +519,10 @@ begin
   if (select count(*) from join_attempts where user_id = auth.uid() and at > now() - interval '1 day') >= 20 then
     raise exception 'Too many wrong codes today. Check the code with your leader and try again tomorrow.';
   end if;
+  delete from join_attempts where at < now() - interval '2 days';
   select id into target from clubs where code = club_code;
   if target is null then
     insert into join_attempts (user_id) values (auth.uid());
-    delete from join_attempts where at < now() - interval '2 days';
     return null;
   end if;
   insert into club_members (club_id, user_id) values (target, auth.uid()) on conflict do nothing;
@@ -564,6 +593,11 @@ create table if not exists planner_state (
 );
 
 alter table planner_state enable row level security;
+-- Like every other table people write to, a size limit: far above any real
+-- plan (a busy term is tens of kilobytes), so one account cannot fill the
+-- database. "not valid" leaves plans saved before this rule as they are.
+alter table planner_state drop constraint if exists planner_state_size;
+alter table planner_state add constraint planner_state_size check (pg_column_size(data) <= 5000000) not valid;
 
 drop policy if exists "read own plan" on planner_state;
 create policy "read own plan" on planner_state for select using (user_id = (select auth.uid()));
@@ -573,6 +607,10 @@ drop policy if exists "update own plan" on planner_state;
 create policy "update own plan" on planner_state for update using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
 drop policy if exists "delete own plan" on planner_state;
 create policy "delete own plan" on planner_state for delete using (user_id = (select auth.uid()));
+-- An anonymous account (see "anonymous accounts" above) keeps no plan.
+drop policy if exists "not for anonymous accounts" on planner_state;
+create policy "not for anonymous accounts" on planner_state as restrictive to authenticated
+  using (not (select anonymous_account())) with check (not (select anonymous_account()));
 
 -- ----------------------------------------------------- assistant rate limit
 -- netlify/functions/agent.mjs calls bump_agent_usage() with the student's own
@@ -657,7 +695,15 @@ begin
       and coalesce(last_sign_in_at, created_at) < now() - interval '30 days';
   end if;
 
-  select a.count, a.steps into before_q, before_s from agent_usage a where a.user_id = auth.uid() and a.day = today;
+  -- The day's row is made if it is not there, then locked while it is read,
+  -- so two requests at the same moment are counted one after the other.
+  -- Read without the lock, both could decide they were counted when only one
+  -- was, and their two refunds then took the count below where it started:
+  -- an account could reset its own limit by asking many times at once.
+  insert into agent_usage (user_id, day, count, steps) values (auth.uid(), today, 0, 0)
+    on conflict (user_id, day) do nothing;
+  select a.count, a.steps into before_q, before_s from agent_usage a
+    where a.user_id = auth.uid() and a.day = today for update;
   before_q := coalesce(before_q, 0);
   before_s := coalesce(before_s, 0);
   -- A step is allowed only while there have been fewer than six for every
@@ -665,20 +711,23 @@ begin
   -- for them (a request is a step when the student's side of it is only
   -- tool results, which a client could send without asking anything).
   counted := case when is_step then before_s < before_q * 6 else before_q <= lim end;
-  insert into agent_usage as u (user_id, day, count, steps)
-    values (auth.uid(), today, case when is_step then 0 else 1 end, 0)
-  on conflict (user_id, day) do update set
-    count = case when is_step or u.count > lim then u.count else u.count + 1 end,
-    steps = case when is_step and u.steps < u.count * 6 then u.steps + 1 else u.steps end;
-  select a.count, a.steps into n, s from agent_usage a where a.user_id = auth.uid() and a.day = today;
+  update agent_usage set
+    count = case when is_step or before_q > lim then before_q else before_q + 1 end,
+    steps = case when is_step and before_s < before_q * 6 then before_s + 1 else before_s end
+  where user_id = auth.uid() and day = today
+  returning count, steps into n, s;
 
-  -- Only a question that was counted moves the day's total.
+  -- Only a question that was counted moves the day's total, and only what was
+  -- counted gets a ticket to give it back: a ticket for nothing could not be
+  -- used, and made one row per call for anyone calling this in a loop.
   if counted and not is_step then
     insert into agent_usage_total as g (day, kind, questions) values (today, who, 1)
     on conflict (day, kind) do update set questions = g.questions + 1;
   end if;
-  insert into agent_usage_tickets (user_id, day, step, kind, counted)
-    values (auth.uid(), today, is_step, who, counted) returning id into t;
+  if counted then
+    insert into agent_usage_tickets (user_id, day, step, kind, counted)
+      values (auth.uid(), today, is_step, who, true) returning id into t;
+  end if;
 
   return query select n,
     (select coalesce(sum(g.questions), 0)::bigint from agent_usage_total g where g.day = today),
@@ -798,8 +847,12 @@ begin
 
   -- A milestone is counted once per ID, on the first day it is seen.
   if p_event <> 'active' and exists (select 1 from usage_events u where u.install_id = p_id and u.event = p_event) then return; end if;
-  -- A day's rows are capped, so a flood of made-up IDs cannot fill the table.
-  if (select count(*) from usage_events u where u.day = current_date) >= 50000 then return; end if;
+  -- A day's rows are capped, and so is the whole table (by the planner's own
+  -- estimate of its rows, which costs nothing to read), so a flood of made-up
+  -- IDs cannot fill the database: about 20,000 a day is 4,000 people using
+  -- Cadence that day. Raise both if Cadence grows past them.
+  if (select reltuples from pg_class where oid = 'public.usage_events'::regclass) >= 500000 then return; end if;
+  if (select count(*) from usage_events u where u.day = current_date) >= 20000 then return; end if;
 
   insert into usage_events (install_id, day, event) values (p_id, current_date, p_event) on conflict do nothing;
 end $$;
@@ -874,9 +927,14 @@ begin
   delete from ux_events where at < now() - interval '180 days';
   delete from ux_quota where day < current_date - 2;
 
+  -- Capped for each ID and for everyone each day, and for the whole table
+  -- (by the planner's own estimate of its rows, which costs nothing to read),
+  -- so a flood of made-up IDs cannot fill the database: at most about 100 MB
+  -- of rows. Raise these if Cadence grows past them.
+  if (select reltuples from pg_class where oid = 'public.ux_events'::regclass) >= 500000 then return; end if;
   select coalesce((select n from ux_quota where day = current_date and install_id = p_id), 0) into mine;
   select coalesce((select n from ux_quota where day = current_date and install_id = everyone), 0) into total;
-  room := least(3000 - mine, 1000000 - total);
+  room := least(3000 - mine, 100000 - total);
   if room <= 0 then return; end if;
 
   for e in select value from jsonb_array_elements(p_events) loop
@@ -1072,20 +1130,27 @@ end $$;
 -- --------------------------------------------------------- delete my account
 -- Removes the sign-in itself; every table above references auth.users or
 -- profiles with "on delete cascade", so the plan, check-ins, kudos, nudges and
--- memberships go with it. A club the person leads first passes to the member
--- who joined it earliest; a class (whose leader is the teacher) is removed,
--- as is a club with no one else in it.
+-- memberships go with it, and the wrong club codes counted for it
+-- (join_attempts) are removed too. What is deliberately kept is the
+-- assistant's count for the day (agent_usage, its totals and tickets): an id
+-- and a number, removed soon after, so that deleting the account and signing
+-- up again does not reset it.
+--
+-- A club the person leads first passes to the member who joined it earliest;
+-- a class (whose leader is the teacher) is removed, as is a club with no one
+-- else in it. That is done as the profile goes, so it happens however the
+-- account is removed: here, or in the dashboard or Supabase's admin tools,
+-- which do not call this function.
 
-create or replace function delete_my_account() returns void
+create or replace function hand_over_clubs() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare led record; heir uuid;
 begin
-  if auth.uid() is null then raise exception 'not signed in'; end if;
-  for led in select id, kind from clubs where leader = auth.uid() loop
+  for led in select id, kind from clubs where leader = old.id loop
     heir := null;
     if led.kind = 'club' then
       select user_id into heir from club_members
-      where club_id = led.id and user_id <> auth.uid() order by joined_at, user_id limit 1;
+      where club_id = led.id and user_id <> old.id order by joined_at, user_id limit 1;
     end if;
     if heir is null then
       delete from clubs where id = led.id;
@@ -1094,6 +1159,20 @@ begin
       update club_members set role = 'leader' where club_id = led.id and user_id = heir;
     end if;
   end loop;
+  delete from join_attempts where user_id = old.id;
+  return old;
+end $$;
+
+drop trigger if exists profiles_hand_over on profiles;
+create trigger profiles_hand_over before delete on profiles
+  for each row execute function hand_over_clubs();
+
+create or replace function delete_my_account() returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  -- Also here for an account with no profile, which the trigger never sees.
+  delete from join_attempts where user_id = auth.uid();
   delete from auth.users where id = auth.uid();
 end $$;
 
@@ -1140,14 +1219,14 @@ grant select on partner_overview to authenticated;
 -- Functions. A new function can be run by anyone until that is taken away,
 -- so it is taken away from everyone first and then given to who needs it.
 revoke execute on function
-  my_club_ids(), is_connected(uuid), accept_invite(text), create_club(text, text, jsonb), join_club(text), rotate_club_code(uuid), leave_club(uuid),
+  my_club_ids(), is_connected(uuid), may_nudge(uuid), accept_invite(text), create_club(text, text, jsonb), join_club(text), rotate_club_code(uuid), leave_club(uuid),
   club_members_progress(uuid, timestamptz), my_club_overview(timestamptz),
   bump_agent_usage(boolean), refund_agent_usage(uuid), delete_my_account(), count_visit(text, text, text), record_usage(uuid, text), forget_usage(uuid), record_events(uuid, uuid, jsonb), count_steps(text[]), insights(integer), handle_new_user(), club_sessions(jsonb),
-  limit_per_day(), anonymous_account()
+  limit_per_day(), anonymous_account(), hand_over_clubs()
   from public, anon, authenticated;
 
 grant execute on function
-  my_club_ids(), is_connected(uuid), accept_invite(text), create_club(text, text, jsonb), join_club(text), rotate_club_code(uuid), leave_club(uuid),
+  my_club_ids(), is_connected(uuid), may_nudge(uuid), accept_invite(text), create_club(text, text, jsonb), join_club(text), rotate_club_code(uuid), leave_club(uuid),
   club_members_progress(uuid, timestamptz), my_club_overview(timestamptz),
   bump_agent_usage(boolean), refund_agent_usage(uuid), delete_my_account(), anonymous_account(), insights(integer)
   to authenticated;

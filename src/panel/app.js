@@ -348,7 +348,15 @@ document.addEventListener('submit', (ev) => {
   if (!form.dataset.form) return;
   ev.preventDefault();
   const fn = SUBMIT[form.dataset.form];
-  if (fn) fn(form, new FormData(form));
+  if (!fn) return;
+  // One at a time: a second Enter or click while the first is still saving
+  // made the same thing twice (two identical assignments from the quick-add
+  // box). A failure is said, not left as an error nobody sees.
+  if (form.dataset.busy) return;
+  form.dataset.busy = '1';
+  Promise.resolve().then(() => fn(form, new FormData(form)))
+    .catch((e) => toast(e?.message ? String(e.message) : 'That did not save. Try again.'))
+    .finally(() => { delete form.dataset.busy; });
 }, true);
 
 $('#btn-sync').addEventListener('click', () => syncCanvas());

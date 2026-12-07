@@ -48,15 +48,15 @@ export function viewActivities() {
       <div class="row"><span class="kind-ic">${svg(KIND_ICON[c.kind] || I.star)}</span>
         <div class="grow"><div class="card-title">How was ${esc(c.title)}?</div><div class="card-sub">Check in so it counts toward this week.</div></div></div>
       <div class="row mt3 gap2">
-        <button class="btn primary" data-act="checkin" data-id="${c.id}">${svg(I.check, 16)} Check in</button>
-        <button class="btn soft" data-act="skip-fixed" data-id="${c.id}">Skip today</button></div>
+        <button class="btn primary" data-act="checkin" data-id="${esc(c.id)}">${svg(I.check, 16)} Check in</button>
+        <button class="btn soft" data-act="skip-fixed" data-id="${esc(c.id)}">Skip today</button></div>
     </div>`).join('')}
 
     <div class="section-head"><h2>This week</h2><button class="link" data-act="add-commit">Add an activity</button></div>
     <div class="card flush">
       ${active.map((c) => {
         const p = weekProgress(c, S.checkins);
-        return `<div class="item tap k-activity" style="--c:${activityColor(c)}" data-act="open-commit" data-id="${c.id}" role="button" tabindex="0">
+        return `<div class="item tap k-activity" style="--c:${activityColor(c)}" data-act="open-commit" data-id="${esc(c.id)}" role="button" tabindex="0">
           ${ring({ pct: p.pct, color: activityColor(c), size: 40, stroke: 4, inner: svg(KIND_ICON[c.kind] || I.star), label: c.title })}
           <div class="grow"><div class="t">${esc(c.title)}</div><div class="m">${esc(scheduleLabel(c, daysLabel))}</div></div>
           <span class="small ${p.met ? 'ok' : 'muted'}">${p.met ? 'Done' : esc(p.label)}</span>
@@ -102,7 +102,7 @@ export function viewRecord() {
             <div class="card-title">${esc(r.position)}</div>
             <div class="card-sub">${esc(r.organization || c.title)}${r.grades?.length ? ` · Grades ${r.grades.join(', ')}` : ''} · ${timing[r.timing] || 'School year'}</div>
           </div>
-          <button class="icon-btn" data-act="edit-commit" data-id="${c.id}" data-tip="Edit details" aria-label="Edit details">${svg(I.edit, 18)}</button>
+          <button class="icon-btn" data-act="edit-commit" data-id="${esc(c.id)}" data-tip="Edit details" aria-label="Edit details">${svg(I.edit, 18)}</button>
         </div>
         <div class="stats mt4 mb3">
           <div class="stat"><b>${r.hoursPerWeek}</b><span>hrs / week</span></div>
@@ -115,7 +115,7 @@ export function viewRecord() {
         </div>
         ${r.notes.length ? `<div class="q">Highlights from your notes</div>
           <div class="small text-2">${r.notes.slice(0, 3).map((n) => `• ${esc(n.note)}`).join('<br>')}</div>` : ''}
-        ${!c.role || !c.org ? `<button class="link small mt2" data-act="edit-commit" data-id="${c.id}">Add your role and organization</button>` : ''}
+        ${!c.role || !c.org ? `<button class="link small mt2" data-act="edit-commit" data-id="${esc(c.id)}">Add your role and organization</button>` : ''}
       </div>`).join('') || '<div class="card soft center muted">Add an activity and check in. Your record builds itself.</div>'}
   `;
 }
@@ -170,7 +170,7 @@ export function viewReview() {
             <div class="t">${esc(c.title)}</div>
             <div class="m">${p.done} of ${p.target}${p.done > previous.done ? ` · up from ${previous.done}` : p.done < previous.done ? ` · down from ${previous.done}` : ''}</div>
             ${suggestion ? `<div class="small mt2 text-2">${esc(suggestion.text)}</div>
-              <button class="btn small soft mt2" data-act="apply-suggestion" data-id="${c.id}" data-to="${suggestion.to}">
+              <button class="btn small soft mt2" data-act="apply-suggestion" data-id="${esc(c.id)}" data-to="${suggestion.to}">
                 ${suggestion.type === 'lower' ? `Try ${suggestion.to}× a week` : `Go to ${suggestion.to}× a week`}</button>` : ''}
           </div>
           ${p.met ? `<span class="pill green">${svg(I.check, 12)} Met</span>` : ''}

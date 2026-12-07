@@ -17,6 +17,22 @@
 // which structured outputs doesn't accept; limits are stated in descriptions
 // and enforced after parsing instead.
 
+import { fetchJsonWithin, dateKey } from './util.js';
+import { calendarDate } from './clock.js';
+
+/**
+ * A due date from the model as local time, "YYYY-MM-DDTHH:MM", or '' when it
+ * is not one. A date alone is the end of that day; a Z or an offset is
+ * dropped, since local time was asked for. Read as given, a date alone is
+ * midnight UTC (the afternoon before, in California) and a Z moves the time.
+ */
+export function localDue(v) {
+  const m = String(v || '').trim().match(/^(\d{4}-\d{2}-\d{2})(?:T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?)?(?:Z|[+-]\d{2}:?\d{2})?$/);
+  if (!m || !calendarDate(m[1])) return '';
+  if (!m[2]) return `${m[1]}T23:59`;
+  return +m[2] > 23 || +m[3] > 59 ? '' : `${m[1]}T${m[2]}:${m[3]}`;
+}
+
 const API = 'https://api.anthropic.com/v1/messages';
 export const DEFAULT_MODEL = 'claude-opus-5-5';
 
@@ -47,7 +63,8 @@ async function callClaude(settings, { system, user, schema, effort = 'low' }) {
     fallbacks: 'default'
   };
 
-  const res = await fetch(API, {
+  // Two minutes at most: on the student's own key nothing else limits it.
+  const { res, data } = await fetchJsonWithin(API, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -57,10 +74,10 @@ async function callClaude(settings, { system, user, schema, effort = 'low' }) {
       'anthropic-dangerous-direct-browser-access': 'true'
     },
     body: JSON.stringify(body)
-  });
+  }, 120000);
 
-  const data = await res.json().catch(() => null);
   if (!res.ok) throw new Error(data?.error?.message || `Claude API error ${res.status}`);
+  if (!data) throw new Error('Could not read the answer.');
   if (data.stop_reason === 'refusal') throw new Error('Request was declined.');
   if (data.stop_reason === 'max_tokens') throw new Error('The answer was cut off.');
 
@@ -227,8 +244,8 @@ export async function parseDictation(settings, transcript, { courses = [], now =
   if (!aiAvailable(settings)) return null;
   const system = [
     "Convert a teacher's spoken assignment into structured fields.",
-    `Today is ${now.toDateString()} (${now.toISOString()}).`,
-    'Resolve relative dates like "next Friday" to a real datetime; if no time is given, use 23:59 local.',
+    `Today is ${now.toDateString()}, and the local time is ${dateKey(now)}T${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}.`,
+    'Resolve relative dates like "next Friday" to a real date; give dueISO as local time, YYYY-MM-DDTHH:MM, with no time zone; if no time is given, use 23:59.',
     courses.length ? `Known courses: ${courses.map((c) => c.name).join('; ')}. Match one if it fits.` : '',
     'Write clear, student-facing instructions. Do not invent requirements.'
   ].filter(Boolean).join(' ');
@@ -238,7 +255,7 @@ export async function parseDictation(settings, transcript, { courses = [], now =
     title: str(out.title, 120),
     courseName: str(out.courseName, 80),
     description: str(out.description, 1200),
-    dueISO: str(out.dueISO, 40),
+    dueISO: localDue(out.dueISO),
     points: Number(out.points) >= 0 ? Number(out.points) : null,
     estimateMin: Number(out.estimateMin) > 0 ? clampInt(out.estimateMin, 5, 600, null) : null,
     category: CATEGORY_ENUM.includes(out.category) ? out.category : null

@@ -99,7 +99,9 @@ export function parseCanvasFeed(text, { horizonDays = 120 } = {}) {
  */
 export async function fetchCanvasFeed(url, { horizonDays = 120, fetchImpl = fetch } = {}) {
   if (!url) throw new Error('No Canvas feed URL saved yet');
-  const res = await fetchImpl(url.replace(/^webcal:/i, 'https:'), { credentials: 'omit' });
+  // Always over https: the link is a password to the student's calendar,
+  // and one pasted as http:// was sent in the clear.
+  const res = await fetchImpl(String(url).trim().replace(/^(webcal|http):/i, 'https:'), { credentials: 'omit' });
   if (!res.ok) {
     let why = '';
     try { why = (await res.json()).error || ''; } catch { /* Canvas itself, not Cadence's server */ }

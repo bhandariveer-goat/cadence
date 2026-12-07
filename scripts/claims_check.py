@@ -895,8 +895,12 @@ def proof_assistant_never_sees_mail(root):
     m = re.search(r'export function forAssistant\(state\) \{(.*?)\n\}', t, re.S)
     if not m or 'withoutMail(state)' not in m.group(1) or 'recomputeState(view)' not in m.group(1):
         return 'forAssistant() no longer removes the email events and plans again without them'
-    if 'next: changed ? replay(state, applied, now) : null' not in t:
+    if 'let next = changed ? replay(state, applied, now) : null;' not in t or 'checkOnRealPlan(state, next, applied, now)' not in t:
         return "the assistant's changes are no longer made again on the real plan"
+    # What the real plan's check says (it knows the events found in email) is
+    # for the student only: it is never added to what the model is sent.
+    if re.search(r'messages\.(push|unshift|splice)\([^;]*(notes|checked)', t):
+        return "what the check on the real plan says is sent to the model"
     if 'return view;' not in m.group(1):
         return 'forAssistant() no longer returns the copy it made'
     for need in ('const tonight = stayUpOption(working, now);', '...planView(working, now)',

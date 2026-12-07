@@ -10,8 +10,8 @@
     "identity"
   ],
   "host_permissions": [
-    "*://*.instructure.com/*",
-    "*://*.canvaslms.com/*",
+    "https://*.instructure.com/*",
+    "https://*.canvaslms.com/*",
     "https://api.anthropic.com/*",
     "https://www.googleapis.com/*",
     "https://gmail.googleapis.com/*",
@@ -24,8 +24,8 @@
   "content_scripts": [
     {
       "matches": [
-        "*://*.instructure.com/*",
-        "*://*.canvaslms.com/*"
+        "https://*.instructure.com/*",
+        "https://*.canvaslms.com/*"
       ],
       "js": [
         "src/content/content.js"
@@ -39,12 +39,11 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "src/panel/*",
-        "src/lib/*"
+        "src/panel/panel.html"
       ],
       "matches": [
-        "*://*.instructure.com/*",
-        "*://*.canvaslms.com/*"
+        "https://*.instructure.com/*",
+        "https://*.canvaslms.com/*"
       ]
     }
   ],

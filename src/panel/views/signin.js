@@ -9,7 +9,7 @@
 // Without one, the account is a name kept in this browser; it is honest about
 // that limit and can be upgraded to an email later.
 
-import { app, render, signInLocal, signInCloud, signInPassword, hadAccount, nameAccount, resolvePlanConflict, planConflict, insideCanvas, STANDALONE, pendingInvite, params } from '../core.js';
+import { app, render, signInLocal, signInCloud, signInPassword, hadAccount, nameAccount, resolvePlanConflict, planConflict, insideCanvas, STANDALONE, pendingInvite, params, noteSignInEmail } from '../core.js';
 import { CONFIG, cloudConfigured } from '../../config.js';
 import { svg, I, esc, toast, flash } from '../ui.js';
 import { ART } from './parts.js';
@@ -286,6 +286,7 @@ function newPassword(data) {
     'create' (finishing a new account) or 'code' (signing in without the password). */
 async function sendCodeTo(d, email, purpose) {
   await app.cloud.sendCode(email, returnAddress());
+  await noteSignInEmail(email);
   Object.assign(d, { step: 'code', purpose, email, code: '', busy: false, sending: false, error: null });
   render();
 }
@@ -413,6 +414,7 @@ export const actions = {
     render();
     try {
       await app.cloud.sendCode(d.email, returnAddress());
+      await noteSignInEmail(d.email);
       d.resending = false;
       render();
       flash('signin-status', `A new code is on its way to ${d.email}. Use the newest one.`, 20000);

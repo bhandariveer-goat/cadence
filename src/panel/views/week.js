@@ -176,18 +176,18 @@ function block(it, y) {
   if (it.type === 'fixed') {
     const c = it.commitment;
     const tip = `${c.title}, ${clockOf(it.at)} to ${clockOf(it.end)}${it.checkin ? ', checked in' : ''}`;
-    return `<button class="${cls} ${it.checkin ? 'done' : ''}" style="${style}" data-act="open-commit" data-id="${c.id}" data-tip="${esc(tip)}">
+    return `<button class="${cls} ${it.checkin ? 'done' : ''}" style="${style}" data-act="open-commit" data-id="${esc(c.id)}" data-tip="${esc(tip)}">
       <b>${esc(c.title)}</b><span>${clockOf(it.at)} to ${clockOf(it.end)}</span></button>`;
   }
   if (it.type === 'checkin') {
     const c = it.commitment;
-    return `<button class="${cls} done" style="${style}" data-act="open-commit" data-id="${c.id}" data-tip="${esc(`${c.title}, ${fmtMinutes(it.checkin.minutes)} logged`)}">
+    return `<button class="${cls} done" style="${style}" data-act="open-commit" data-id="${esc(c.id)}" data-tip="${esc(`${c.title}, ${fmtMinutes(it.checkin.minutes)} logged`)}">
       <b>${esc(c.title)}</b><span>${fmtMinutes(it.checkin.minutes)}</span></button>`;
   }
   const s = it.session;
   const c = it.commitment;
   const tip = `${s.title}, ${clockOf(s.start)}, ${fmtMinutes(s.minutes)}${s.parts > 1 ? `, part ${s.part} of ${s.parts}` : ''}`;
   return `<button class="${cls} ${s.done ? 'done' : ''}" style="${style}" data-tip="${esc(tip)}"
-    data-act="${c ? 'open-commit' : 'open-guide'}" data-id="${c ? c.id : s.taskId}">
+    data-act="${c ? 'open-commit' : 'open-guide'}" data-id="${esc(c ? c.id : s.taskId)}">
     <b>${esc(s.title)}</b><span>${clockOf(s.start)} · ${fmtMinutes(s.minutes)}</span></button>`;
 }

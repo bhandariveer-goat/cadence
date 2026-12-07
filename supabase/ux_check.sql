@@ -65,9 +65,14 @@ begin
   delete from ux_events where at < now() - interval '180 days';
   delete from ux_quota where day < current_date - 2;
 
+  -- Capped for each ID and for everyone each day, and for the whole table
+  -- (by the planner's own estimate of its rows, which costs nothing to read),
+  -- so a flood of made-up IDs cannot fill the database: at most about 100 MB
+  -- of rows. Raise these if Cadence grows past them.
+  if (select reltuples from pg_class where oid = 'public.ux_events'::regclass) >= 500000 then return; end if;
   select coalesce((select n from ux_quota where day = current_date and install_id = p_id), 0) into mine;
   select coalesce((select n from ux_quota where day = current_date and install_id = everyone), 0) into total;
-  room := least(3000 - mine, 1000000 - total);
+  room := least(3000 - mine, 100000 - total);
   if room <= 0 then return; end if;
 
   for e in select value from jsonb_array_elements(p_events) loop

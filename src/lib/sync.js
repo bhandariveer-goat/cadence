@@ -180,7 +180,16 @@ function supabaseAdapter(cloud) {
   const session = { get user() { return cloud.user(); } };
 
   const rpc = (name, args) => rest(`rpc/${name}`, { method: 'POST', body: args });
-  const uidOf = () => session?.user?.id;
+  // Ids go into the address of a request, so only one in the database's own
+  // form (a uuid) is sent: anything else could change what the request asks
+  // for ("#" ends the address, "&" adds a condition).
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const idOf = (x) => {
+    const s = String(x ?? '');
+    if (!UUID.test(s)) throw new Error('Crew sync failed: that is not a valid id.');
+    return s;
+  };
+  const uidOf = () => idOf(session?.user?.id);
   const weekStartIso = () => { const d = startOfDay(new Date()); return addDays(d, -((d.getDay() + 6) % 7)).toISOString(); };
 
   return {
@@ -194,9 +203,9 @@ function supabaseAdapter(cloud) {
       // from its indexes. Without these filters it had to read every visible
       // row of the whole table to find the newest 40. The rules about who may
       // see what still apply on top (schema.sql, "see connected check-ins").
-      const uuid = /^[0-9a-f-]{36}$/i;
-      const people = [uidOf(), ...partnerIds].filter((x) => uuid.test(String(x || '')));
-      const clubs = clubIds.filter((x) => uuid.test(String(x || '')));
+      const me = session?.user?.id;
+      const people = [me, ...partnerIds].filter((x) => UUID.test(String(x || '')));
+      const clubs = clubIds.filter((x) => UUID.test(String(x || '')));
       if (!people.length) return [];
       const who = `or=(user_id.in.(${people.join(',')})${clubs.length ? `,club_id.in.(${clubs.join(',')})` : ''})`;
       const since = new Date(Date.now() - 60 * 86400000).toISOString();
@@ -204,7 +213,7 @@ function supabaseAdapter(cloud) {
       return rows.map((r) => ({
         id: r.id, who: { id: r.user_id, name: r.profiles?.name || 'Someone', color: r.profiles?.color || '#94a3b8' },
         title: r.title, kind: r.kind, color: r.color, minutes: r.minutes, feel: r.feel, note: r.note, at: r.at,
-        kudos: (r.kudos || []).map((k) => (k.from_user === uidOf() ? 'me' : k.from_user)), mine: r.user_id === uidOf()
+        kudos: (r.kudos || []).map((k) => (k.from_user === me ? 'me' : k.from_user)), mine: r.user_id === me
       }));
     },
     share: async (checkin, commitment) => {
@@ -216,8 +225,9 @@ function supabaseAdapter(cloud) {
       } });
     },
     kudos: async (itemId) => {
-      const existing = await rest(`kudos?checkin_id=eq.${itemId}&from_user=eq.${uidOf()}`);
-      if (existing.length) await rest(`kudos?checkin_id=eq.${itemId}&from_user=eq.${uidOf()}`, { method: 'DELETE' });
+      const mine = `kudos?checkin_id=eq.${idOf(itemId)}&from_user=eq.${uidOf()}`;
+      const existing = await rest(mine);
+      if (existing.length) await rest(mine, { method: 'DELETE' });
       else await rest('kudos', { method: 'POST', body: { checkin_id: itemId } });
     },
     nudge: (toUser, message) => rest('nudges', { method: 'POST', body: { to_user: toUser, message } }),
@@ -227,7 +237,7 @@ function supabaseAdapter(cloud) {
       // profile comes back empty; their nudge still shows, from "Someone".
       return rows.map((r) => ({ id: r.id, from: r.from || { id: null, name: 'Someone' }, message: r.message, at: r.at, seen: r.seen }));
     },
-    seenNudge: (id) => rest(`nudges?id=eq.${id}`, { method: 'PATCH', body: { seen: true } }),
+    seenNudge: async (id) => rest(`nudges?id=eq.${idOf(id)}`, { method: 'PATCH', body: { seen: true } }),
 
     invite: async () => {
       // Hard to guess (the browser's secure random source, about a trillion
@@ -240,7 +250,7 @@ function supabaseAdapter(cloud) {
     },
     acceptInvite: async (code) => {
       const id = await rpc('accept_invite', { invite_code: String(code).trim().toUpperCase() });
-      const [p] = await rest(`profiles?select=id,name&id=eq.${id}`).catch(() => []);
+      const [p] = await rest(`profiles?select=id,name&id=eq.${idOf(id)}`).catch(() => []);
       return { id, name: p?.name || '' };
     },
     partners: async () => {
@@ -258,7 +268,7 @@ function supabaseAdapter(cloud) {
       const [summary] = (await rpc('my_club_overview', { week_start: weekStartIso() })).filter((r) => r.id === id);
       if (!summary) throw new Error('Club not found');
       const members = await rpc('club_members_progress', { target_club: id, week_start: weekStartIso() });
-      const posts = await rest(`club_posts?select=id,text,at,from:profiles(id,name,color)&club_id=eq.${id}&order=at.desc&limit=20`);
+      const posts = await rest(`club_posts?select=id,text,at,from:profiles(id,name,color)&club_id=eq.${idOf(id)}&order=at.desc&limit=20`);
       return {
         id, name: summary.name, kind: summary.kind, role: summary.role, code: summary.code, commitment: summary.commitment,
         memberCount: summary.member_count, teamPct: summary.team_pct || 0,
@@ -271,16 +281,16 @@ function supabaseAdapter(cloud) {
       const id = await rpc('join_club', { club_code: String(code).trim().toUpperCase() });
       // A wrong code comes back empty (the database counts wrong tries; see join_club).
       if (!id) throw new Error('No club with that code. Check it with your leader.');
-      const [c] = await rest(`clubs?select=id,name&id=eq.${id}`).catch(() => []);
+      const [c] = await rest(`clubs?select=id,name&id=eq.${idOf(id)}`).catch(() => []);
       return { id, name: c?.name || '' };
     },
     shoutout: (clubId, text) => rest('club_posts', { method: 'POST', body: { club_id: clubId, text } }),
     // Through the database, so a leader's club passes to the next member (leave_club in schema.sql).
     leaveClub: (clubId) => rpc('leave_club', { target: clubId }),
-    removeMember: (clubId, userId) => rest(`club_members?club_id=eq.${clubId}&user_id=eq.${userId}`, { method: 'DELETE' }),
-    endPartnership: (partnerId) => {
+    removeMember: async (clubId, userId) => rest(`club_members?club_id=eq.${idOf(clubId)}&user_id=eq.${idOf(userId)}`, { method: 'DELETE' }),
+    endPartnership: async (partnerId) => {
       // Each pair is stored once, with the smaller id first (accept_invite).
-      const [a, b] = [uidOf(), partnerId].sort();
+      const [a, b] = [uidOf(), idOf(partnerId)].sort();
       return rest(`partnerships?user_a=eq.${a}&user_b=eq.${b}`, { method: 'DELETE' });
     },
     rotateCode: (clubId) => rpc('rotate_club_code', { target: clubId })

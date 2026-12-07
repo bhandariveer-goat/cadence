@@ -133,10 +133,14 @@ export function estimate(task, model = { biases: {}, globalFactor: 1 }) {
   } else {
     minutes = cat.base;
     rationale.push(`Typical ${cat.label.toLowerCase()}`);
-    if (task.points) {
-      const fromPoints = task.points * cat.perPoint;
+    // Points from Canvas or a sentence; anything that is not a positive
+    // number (missing, "lots", a negative) is left out instead of making the
+    // estimate NaN.
+    const points = Number(task.points);
+    if (Number.isFinite(points) && points > 0) {
+      const fromPoints = points * cat.perPoint;
       minutes = (minutes + fromPoints) / 2;
-      rationale.push(`${task.points} pts`);
+      rationale.push(`${points} pts`);
     }
   }
 

@@ -37,7 +37,7 @@ export function viewCreate() {
     <form class="card" data-form="save-draft">
       <label class="field"><span>Title</span><input type="text" name="title" value="${esc(draft.title || '')}" required></label>
       <label class="field"><span>Course</span><select name="courseId"><option value="">Choose a course</option>
-        ${list.map((c) => `<option value="${c.id}" ${draft.courseId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+        ${list.map((c) => `<option value="${esc(c.id)}" ${draft.courseId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
       <div class="two">
         <label class="field"><span>Due</span><input type="datetime-local" name="due" value="${toLocalInput(draft.due)}"></label>
         <label class="field"><span>Points</span><input type="number" name="points" min="0" step="1" value="${draft.points ?? ''}"></label>

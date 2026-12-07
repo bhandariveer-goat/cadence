@@ -7,7 +7,7 @@
 // being told: when school runs and roughly when you sleep.
 
 import { app, persist, push, back, render, insideCanvas, DEMO, signOut, syncDown, STANDALONE, undoTo, forgetHadAccount } from '../core.js';
-import { parseICS } from '../../lib/calendar.js';
+import { readICS, icsNotes } from '../../lib/calendar.js';
 import { parseCanvasFeed, looksLikeCanvasIcs } from '../../lib/sources/canvasFeed.js';
 import { exportChats } from '../../lib/chats.js';
 import { applyImported, isCalendar } from '../../lib/sources/sources.js';
@@ -298,6 +298,7 @@ async function icsSheet() {
     const snap = structuredClone(app.S);
     await persist((st) => {
       st.busy = st.busy.filter((b) => b.source !== 'ics');
+      st.icsSeries = [];
       if (st.sources?.canvasFeed?.fromFile && !st.sources.canvasFeed.url) st.sources.canvasFeed.enabled = false;
     });
     return toast('Imported events removed', undoTo(snap));
@@ -319,11 +320,23 @@ async function icsSheet() {
       : `${plural(events.length, 'Canvas event')} imported`);
   }
 
-  const events = parseICS(text, { horizonDays });
-  if (!events.length) return toast('No upcoming events in that file');
-  await persist((st) => { const seen = new Set(st.busy.map((b) => b.id)); for (const e of events) if (!seen.has(e.id)) st.busy.push(e); });
-  toast(`${events.length} events imported`);
+  const { events, series, notes } = readICS(text, { horizonDays });
+  if (!events.length && !series.length) return toast('No upcoming events in that file');
+  await persist((st) => {
+    const seen = new Set(st.busy.map((b) => b.id));
+    for (const e of events) if (!seen.has(e.id)) st.busy.push(e);
+    // A repeating event is kept as its rule too, so it goes on blocking time
+    // after the weeks read today (replanner.js refreshImported). Importing the
+    // same file again replaces its rules rather than adding them twice.
+    const fresh = new Set(series.map(seriesKey));
+    st.icsSeries = [...(st.icsSeries || []).filter((x) => !fresh.has(seriesKey(x))), ...series];
+  });
+  const note = icsNotes(notes);
+  toast(note ? `${events.length} events imported. ${note}` : `${events.length} events imported`);
 }
+
+/** Which repeating event this is, for importing a file twice. */
+const seriesKey = (s) => `${s.uid || s.title}|${(s.start || []).join(',')}`;
 
 /** Sets the student's own Anthropic key, kept on this device only, and
     whether to use it. */

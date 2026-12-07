@@ -3,26 +3,42 @@
 // The panel owns all the planning logic; this file only makes sure a plan that
 // was made yesterday still pokes her at 4:15pm today, even with Canvas closed.
 
-import { loadState, saveState, update } from '../lib/store.js';
+import { loadState, update } from '../lib/store.js';
 import { MIN } from '../lib/util.js';
 import { runAll, applyResults, pushGoogle } from '../lib/sources/sources.js';
 import { recomputeState } from '../lib/replanner.js';
 import { CONFIG } from '../config.js';
 import { answerSite, siteOrigin, readSiteMessage } from '../lib/mailShare.js';
 
+// Only Cadence's own pages and this worker read its storage (the student's
+// sign-in and calendar links are in it), not the script it adds to Canvas
+// pages, which never needs it. A Chrome without this setting leaves it as it was.
+try { chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' })?.catch?.(() => {}); } catch { /* older Chrome */ }
+
 const PREFIX = 'cadence:session:';
+// A snoozed reminder has its own alarm: the plan's reminders are cleared and
+// set again on every save, and a snooze set with them was lost.
+const SNOOZE = 'cadence:snooze:';
 const DAILY = 'cadence:daily';
 const SYNC = 'cadence:autosync';
 
-chrome.runtime.onInstalled.addListener(async (details) => {
+/** The note about today's plan, at 3:30pm each day. When the browser
+    starts it is set only if missing: Chrome may drop alarms when it
+    restarts, and one it kept may be due to fire now. */
+async function armDaily({ ifMissing = false } = {}) {
+  if (ifMissing && (await chrome.alarms.getAll()).some((a) => a.name === DAILY)) return;
   chrome.alarms.create(DAILY, { periodInMinutes: 60 * 24, when: nextAt(15, 30) });
+}
+
+chrome.runtime.onInstalled.addListener(async (details) => {
+  await armDaily();
   await armAutoSync();
   await syncReminders();
   // A first install opens a page that says where Cadence lives (the button on
   // Canvas pages), so an install from the store does not land on nothing.
   if (details?.reason === 'install') chrome.tabs.create({ url: chrome.runtime.getURL('src/panel/panel.html?standalone=1&welcome=1') });
 });
-chrome.runtime.onStartup.addListener(async () => { await armAutoSync(); await syncReminders(); });
+chrome.runtime.onStartup.addListener(async () => { await armDaily({ ifMissing: true }); await armAutoSync(); await syncReminders(); });
 
 /** Polling, not webhooks: there's no server to receive a push. */
 async function armAutoSync() {
@@ -47,11 +63,15 @@ async function autoSync() {
     // No one is watching here, so Google is never asked to show its sign-in
     // window: if the quiet renewal fails, the panel shows the error instead.
     const results = await runAll(state, { interactive: false });
-    const fresh = await loadState();
-    applyResults(fresh, results);
-    fresh.autoSync.lastRun = new Date().toISOString();
-    recomputeState(fresh);
-    await saveState(fresh);
+    // Folded into the plan as it is stored at this moment, inside its lock
+    // (store.js update): read, changed and written back with nothing between,
+    // so a change made in an open panel meanwhile is not written over.
+    const fresh = await update((st) => {
+      applyResults(st, results);
+      st.autoSync.lastRun = new Date().toISOString();
+      recomputeState(st);
+      return st;
+    });
 
     // Mirror opted-in blocks, if the student turned that on.
     if (fresh.sources?.google?.push) {
@@ -81,9 +101,19 @@ function nextAt(hour, minute) {
   return +d;
 }
 
+/** Is this address a Canvas site Cadence runs on (https, as manifest.json
+    says)? Judged by the site's name alone, so a page elsewhere whose address
+    merely mentions instructure.com does not count. */
+export function isCanvasPage(url) {
+  let u;
+  try { u = new URL(String(url || '')); } catch { return false; }
+  const host = u.hostname.toLowerCase();
+  return u.protocol === 'https:' && ['instructure.com', 'canvaslms.com'].some((d) => host === d || host.endsWith(`.${d}`));
+}
+
 // Toolbar click: open Cadence on the active Canvas tab, or in its own tab.
 chrome.action.onClicked.addListener(async (tab) => {
-  if (tab?.id && /instructure\.com|canvaslms\.com/.test(tab.url || '')) {
+  if (tab?.id && isCanvasPage(tab.url)) {
     try {
       await chrome.tabs.sendMessage(tab.id, { type: 'cadence:open' });
       return;
@@ -142,13 +172,16 @@ export async function syncReminders() {
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === SYNC) return autoSync();
   if (alarm.name === DAILY) return dailyNudge();
-  if (!alarm.name.startsWith(PREFIX)) return;
+  const prefix = [PREFIX, SNOOZE].find((p) => alarm.name.startsWith(p));
+  if (!prefix) return;
 
   const state = await loadState();
-  const session = (state.plan?.sessions || []).find((s) => PREFIX + s.id === alarm.name);
-  if (!session || session.done) return;
+  const session = (state.plan?.sessions || []).find((s) => prefix + s.id === alarm.name);
+  // Nothing to say about a block that is done, gone from the plan, or started.
+  if (!session || session.done || session.startedAt) return;
 
-  notify(alarm.name, {
+  // The same notification either way, so its buttons answer for this block.
+  notify(PREFIX + session.id, {
     title: `Time to start: ${session.title}`,
     message: `${session.courseName || 'Work block'} · ${session.minutes} min`
       + (session.parts > 1 ? ` · part ${session.part} of ${session.parts}` : ''),
@@ -188,7 +221,7 @@ chrome.notifications.onButtonClicked.addListener(async (id, idx) => {
   const sessionId = id.slice(PREFIX.length);
 
   if (idx === 1) {                                 // Snooze
-    chrome.alarms.create(id, { when: Date.now() + 15 * MIN });
+    chrome.alarms.create(SNOOZE + sessionId, { when: Date.now() + 15 * MIN });
     return;
   }
   await update((state) => {                        // Started -> mark in progress
@@ -197,6 +230,9 @@ chrome.notifications.onButtonClicked.addListener(async (id, idx) => {
       s.startedAt = new Date().toISOString();
       const t = state.tasks[s.taskId];
       if (t && t.status === 'todo') t.status = 'in_progress';
+      // A change the student made, like one made in the panel: it goes to the
+      // account with the next save, instead of being undone by the next sync.
+      state.editedAt = new Date().toISOString();
     }
     return state;
   });

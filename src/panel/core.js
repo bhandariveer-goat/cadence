@@ -2,11 +2,11 @@
 // merged plan (homework + commitments), the Canvas bridge, crew sync, check-ins
 // and navigation. Views read `app` and call these; app.js wires up rendering.
 
-import { loadState, saveState, update, useBucket } from '../lib/store.js';
+import { loadState, saveState, update, useBucket, withLock, normalize, STATE_SCHEMA, stateKey } from '../lib/store.js';
 import { POLICY_CHANGE } from '../lib/policy.js';
 import { learn } from '../lib/estimator.js';
 import { isStale } from '../lib/priority.js';
-import { recomputeState, allBusy as busyFromState, plannable as taskPlannable } from '../lib/replanner.js';
+import { recomputeState, allBusy as busyFromState, plannable as taskPlannable, untouched } from '../lib/replanner.js';
 import { runAll, applyResults, pushGoogle, SOURCE_META, sourceEvents, isCalendar } from '../lib/sources/sources.js';
 import * as gmail from '../lib/sources/gmail.js';
 import { clientIdFor } from '../lib/sources/googleCalendar.js';
@@ -15,9 +15,10 @@ import { findEvents, applyFound, alreadyRead, leaseHeld, nanoState, deleteEvent,
 import * as canvas from '../lib/canvas.js';
 import * as ai from '../lib/ai.js';
 import { createSync } from '../lib/sync.js';
-import { createCloud, adopt, hasSubstance, sessionFromLink, anonymousToken } from '../lib/cloud.js';
+import { createCloud, adopt, hasSubstance, sessionFromLink, anonymousToken, portable, planPrint } from '../lib/cloud.js';
 import { feedThroughServer } from '../lib/sources/canvasFeed.js';
 import { schoolBlocks } from '../lib/daymodel.js';
+import { settleBlock, currentBlock, nextDayBlock } from '../lib/scheduler.js';
 import { CONFIG, cloudConfigured } from '../config.js';
 import { weekProgress, settleStreak, showUpStreak, sessionMinutes, isFixed, weekStart } from '../lib/habits.js';
 import { dateKey, addDays, startOfDay, atTime, uid, MIN, DAY } from '../lib/util.js';
@@ -29,6 +30,9 @@ export const params = new URLSearchParams(location.search);
 // extension panel left that demo waiting for a Canvas page that was not there.
 export const STANDALONE = document.body.classList.contains('web') || params.get('standalone') === '1' || window.parent === window;
 export const insideCanvas = !STANDALONE;
+/** The Canvas site holding this panel, as the browser itself reports it (a
+    message from the page could say anything), or '' outside a Canvas site. */
+export const canvasHere = () => (insideCanvas ? canvas.canvasOrigin(location.ancestorOrigins?.[0]) : '');
 // The demo is its own page (demo.html) with its own storage. It is never a
 // mode a real account can drift into: opening the app is always your week.
 export const DEMO = STANDALONE && (document.body.dataset.demo === '1' || params.get('demo') === '1');
@@ -105,30 +109,60 @@ const scrollTop = () => { const v = document.getElementById('view'); if (v) { ap
 
 // ---------------------------------------------------------------- bridge
 
+// In the extension, the panel talks to its script on the Canvas page over
+// Chrome's own messaging. Window messages could be read and answered by any
+// script running on the Canvas page itself, so a made-up assignment could be
+// passed off as one from Canvas; Chrome's messaging reaches only Cadence.
+// Window messages remain for the panel outside the extension (its tests).
+export const EXTENSION_BRIDGE = typeof chrome !== 'undefined' && !!chrome.tabs?.getCurrent && !!chrome.tabs?.sendMessage;
+const NO_ANSWER = () => ({ ok: false, status: 0, data: { message: 'Canvas did not respond.' } });
+
 const pending = new Map();
 window.addEventListener('message', (ev) => {
   const m = ev.data;
   if (!m || typeof m !== 'object') return;
   // Answers come from the Canvas page that holds this panel, never another frame.
   if (ev.source !== window.parent || window.parent === window) return;
+  if (m.type === 'cadence:shown') {
+    // Only a nudge to look again; what page this is comes over Chrome's messaging.
+    if (EXTENSION_BRIDGE) ask('cadence:context').then((c) => { if (c && !('ok' in c)) app.ctx = c; });
+    else app.ctx = m.context || app.ctx;
+    return;
+  }
+  if (EXTENSION_BRIDGE) return;
   if (m.type === 'cadence:canvas:res' || m.type === 'cadence:context:res') {
     const r = pending.get(m.id);
     if (r) { pending.delete(m.id); r(m.payload ?? m.context); }
   }
-  if (m.type === 'cadence:shown') app.ctx = m.context || app.ctx;
 });
+
+let tabId;
+/** Asks Cadence's script on the Canvas page, over Chrome's messaging, in this tab only. */
+async function askExtension(type, extra, timeout) {
+  try {
+    if (tabId === undefined) tabId = (await chrome.tabs.getCurrent())?.id ?? null;
+    if (tabId == null) return NO_ANSWER();
+    const answer = await Promise.race([
+      chrome.tabs.sendMessage(tabId, { type, ...extra }, { frameId: 0 }),
+      new Promise((r) => setTimeout(() => r(null), timeout))
+    ]);
+    const got = type === 'cadence:context' ? answer?.context : answer?.payload;
+    return got && typeof got === 'object' ? got : NO_ANSWER();
+  } catch { return NO_ANSWER(); }
+}
 
 /** Asks the Canvas page that hosts Cadence (content.js) to do something only
     it can, like a Canvas API call with the student's session, and waits for
     the answer. After `timeout` milliseconds it answers itself with a failure,
     so a page that went away does not leave Cadence waiting forever. */
 function ask(type, extra = {}, timeout = 15000) {
+  if (EXTENSION_BRIDGE) return askExtension(type, extra, timeout);
   return new Promise((resolve) => {
     const id = uid('req');
     pending.set(id, resolve);
     window.parent.postMessage({ type, id, ...extra }, '*');
     setTimeout(() => {
-      if (pending.has(id)) { pending.delete(id); resolve({ ok: false, status: 0, data: { message: 'Canvas did not respond.' } }); }
+      if (pending.has(id)) { pending.delete(id); resolve(NO_ANSWER()); }
     }, timeout);
   });
 }
@@ -204,11 +238,13 @@ export async function boot() {
   if (!DEMO && cloudConfigured()) {
     app.cloud = createCloud({
       url: CONFIG.supabaseUrl, anonKey: CONFIG.supabaseKey, session: app.S.cloud?.session || null,
-      onSession: (session) => persist((st) => { st.cloud.session = session; }, { recalc: false, edit: false })
+      onSession: (session) => persist((st) => { st.cloud.session = session; }, { recalc: false, edit: false }),
+      // Another open page may have renewed the session since this one loaded.
+      stored: async () => (await loadState()).cloud?.session || null
     });
   }
   rebuildSync();
-  if (app.cloud) watchAccount();
+  if (app.cloud) { watchAccount(); watchStoredAccount(); }
   if (STANDALONE) watchSources();
   if (link && app.cloud) await arriveByLink(link);
   // The same thing arriving on a page that is already open (the link's
@@ -386,19 +422,31 @@ export const forgetHadAccount = () => { try { localStorage.removeItem(HAD_ACCOUN
  * led. The session is already made; what is left is the same as with a code,
  * except that nobody has typed a name, so it is asked for if none is known.
  */
-async function arriveByLink(link) {
+export async function arriveByLink(link) {
   // Signed out, the reason goes on the sign-in screen. Signed in, that screen
   // is not showing, so it is handed to the app to say once it has drawn.
   const fail = (message) => { if (signedIn()) app.linkProblem = message; else app.signin = { step: 'start', error: message, errorFor: 'email' }; };
   if (link.error) return fail(link.error);
   try {
-    // Already signed in here with an email: the link may only be for that account.
+    // Already signed in here with an email: the link may only be for that
+    // account. Otherwise, only for the address a code was asked for from this
+    // browser in the last hour (noteSignInEmail).
     const mine = app.S.account?.mode === 'cloud' && app.cloud.signedIn ? app.S.account.id : null;
-    await app.cloud.adoptLink(link, { onlyFor: mine });
+    const asked = app.S.cloud?.linkAsked;
+    const recent = asked && Date.now() - Number(asked.at) < 3600e3 ? String(asked.email || '') : '';
+    await app.cloud.adoptLink(link, mine ? { onlyFor: mine } : { expectEmail: recent });
+    app.S = await update((st) => { if (st.cloud) st.cloud.linkAsked = null; return st; });
     const { conflict, remote } = await finishCloudSignIn('');
     app.signin = conflict ? { step: 'conflict', remote, email: app.cloud.user()?.email || '' }
       : app.S.account?.name ? null : { step: 'name' };
   } catch (e) { fail(e.message); }
+}
+
+/** Notes that this browser asked for a sign-in email for `email`, so a link
+    from that email is accepted here for the next hour (arriveByLink). Kept
+    with the device's own sync details, never in what goes to the account. */
+export async function noteSignInEmail(email) {
+  app.S = await update((st) => { st.cloud.linkAsked = { email: String(email || '').trim(), at: Date.now() }; return st; });
 }
 
 /** Give the account the name its owner wants to be called. */
@@ -463,7 +511,8 @@ export async function resolvePlanConflict(keep, remote = null) {
   if (keep === 'cloud') {
     const saved = (await app.cloud.pull().catch(() => null)) || remote;
     if (!saved) throw new Error('Could not load the plan saved to your account. Try again.');
-    await adoptRemote(saved);
+    // The student chose this plan over the one here, unsaved changes and all.
+    await adoptRemote(saved, { overUnsaved: true });
   } else {
     if (!await pushNow({ force: true })) throw new Error('Could not save to your account. Check your connection and try again.');
     render();
@@ -532,9 +581,13 @@ const unsaved = () => !!app.S.editedAt && !sameMoment(app.S.editedAt, app.S.clou
 /** True when this device holds changes its account does not have yet. */
 export const hasUnsavedChanges = () => !DEMO && app.S?.account?.mode === 'cloud' && unsaved();
 
-// Everything that talks to the account's row runs one at a time, in order.
+// Everything that talks to the account's row runs one at a time, in order,
+// and one page at a time: two open pages (two tabs, or a Canvas panel and the
+// extension's own page) each deciding from their own copy of the plan raised
+// false "changed in two places" questions, or took the account's plan over
+// another page's unsaved change.
 let chain = Promise.resolve();
-const queue = (fn) => { const run = chain.then(fn); chain = run.catch(() => {}); return run; };
+const queue = (fn) => { const run = chain.then(() => withLock('cadence-sync', fn)); chain = run.catch(() => {}); return run; };
 let lastLook = 0;
 
 /** Bring this device and the account into step, whichever way that goes. */
@@ -550,28 +603,51 @@ function pushSoon(delay = 1500) {
   pushTimer = setTimeout(() => { pushTimer = null; pushNow(); }, delay);
 }
 
-/** Replace what is here with the account's plan. Connections made on this device stay. */
-async function adoptRemote(remote) {
+/** Replace what is here with the account's plan. Connections made on this
+    device stay. Unless `overUnsaved` (the student chose the account's plan),
+    a change made here since the last match is never written over: the
+    student is asked instead. Returns whether the account's plan was taken. */
+async function adoptRemote(remote, { overUnsaved = false } = {}) {
   const at = new Date(remote.editedAt).toISOString();
+  let taken = false;
   // What belongs to this device (its calendars and the events found in email,
   // the Gmail connection, keys, the account session) is taken from storage,
   // not from this page's memory: another page may have changed it since this
   // one loaded (a Disconnect, or an email event deleted on the website).
   app.S = await update((local) => {
-    const st = { ...adopt(local, remote.data), account: local.account, editedAt: at };
+    const changedHere = !!local.editedAt && !!local.cloud?.seenAt && !sameMoment(local.editedAt, local.cloud.seenAt);
+    if (changedHere && !overUnsaved) { local.cloud.conflict = 'diverged'; return local; }
+    taken = true;
+    // The account's copy is checked like a stored one (store.js normalize):
+    // one odd section would otherwise stop this device from opening.
+    const st = { ...adopt(local, normalize(structuredClone(remote.data))), account: local.account, editedAt: at };
     Object.assign(st.cloud, { pulledAt: new Date().toISOString(), seenAt: at, error: null, conflict: false });
     recompute(st);
     return st;
   });
+  // An Undo still on screen was made for the plan just replaced: pressing it
+  // would put that plan back on every device.
+  if (taken) document.dispatchEvent(new Event('cadence:edited'));
+  else app.stack = [];
   updateBadge();
   render();
+  return taken;
 }
 
 /** Write this device's plan to the account. False when the account moved first. */
 async function save({ force = false, expect = null } = {}) {
-  const sent = app.S.editedAt;
+  // The plan as stored, which every page on this device writes to, not this
+  // page's copy; and which version is on its way, in case its answer is lost.
+  const plan = await loadState();
+  // Signed out (or in to another account) in another open page: this page's
+  // session is not the stored account's, and saving would send the emptied
+  // plan to it.
+  if (!storedAccountIsMine(plan)) { await followStoredAccount(plan); return false; }
+  const sent = plan.editedAt;
+  const print = planPrint(portable(plan));
+  app.S = await update((st) => { st.cloud.sentAt = sent || null; st.cloud.sentPrint = print; return st; });
   let at;
-  try { at = await app.cloud.push(app.S, { expect, force }); } catch (e) { if (e.changed) return false; throw e; }
+  try { at = await app.cloud.push(plan, { expect, force }); } catch (e) { if (e.changed) return false; throw e; }
   app.S = await update((st) => { Object.assign(st.cloud, { pushedAt: at, seenAt: at, error: null }); if (force) st.cloud.conflict = false; return st; });
   if (app.S.editedAt !== sent) pushSoon();      // changed again while that was on its way
   return true;
@@ -584,7 +660,12 @@ async function save({ force = false, expect = null } = {}) {
     It looks again (up to three times) if someone saved in between. `force`
     saves this device's plan over the account's. */
 async function settle({ force = false, saving = false } = {}) {
-  if (DEMO || !app.cloud?.signedIn || (planConflict() && !force)) return false;
+  if (DEMO || !app.cloud?.signedIn) return false;
+  // Decided from the plan as stored, which every page on this device writes
+  // to: this page's copy may be older than another page's change.
+  app.S = await loadState();
+  if (!storedAccountIsMine(app.S)) { await followStoredAccount(app.S); return false; }
+  if (planConflict() && !force) return false;
   lastLook = Date.now();
   try {
     if (force) return await save({ force: true });
@@ -592,8 +673,23 @@ async function settle({ force = false, saving = false } = {}) {
     if (saving && app.S.cloud?.seenAt && unsaved() && await save({ expect: app.S.cloud.seenAt })) return true;
 
     for (let round = 0; round < 3; round++) {
+      // Signed out in another page meanwhile (save() found it): nothing more
+      // is read from or written to the account, here or into this device.
+      if (!app.cloud?.signedIn || !storedAccountIsMine(app.S)) return false;
       const seen = app.S.cloud?.seenAt || null;
       const head = await app.cloud.head();
+      // The account holds what this device last sent, whose answer never came
+      // back (the tab closed, the network dropped): that is this device's own
+      // version, not another device's change, so nothing is asked. Its time
+      // alone is not proof (two devices can save in the same millisecond), so
+      // what the account holds is checked against what was sent.
+      if (head && !sameMoment(head, seen) && sameMoment(head, app.S.cloud?.sentAt) && app.S.cloud?.sentPrint) {
+        const there = await app.cloud.pull();
+        if (there && sameMoment(there.editedAt, head) && planPrint(there.data) === app.S.cloud.sentPrint) {
+          app.S = await update((st) => { st.cloud.seenAt = head; st.cloud.error = null; return st; });
+          continue;
+        }
+      }
       if (!head || sameMoment(head, seen)) {
         // The account is empty, or exactly where this device left it.
         if (head && !unsaved()) {
@@ -603,15 +699,30 @@ async function settle({ force = false, saving = false } = {}) {
         if (await save({ expect: head ? seen : null })) return true;
         continue;                               // someone saved in between: look again
       }
-      // The account holds a version this device has not seen.
-      if (seen && unsaved()) return await askWhich();
+      // The account holds a version this device has not seen. It is read
+      // before anything is asked: saved by a newer Cadence, its plan may be
+      // shaped in a way this one would misread, so it is neither taken nor
+      // written over, and no "which plan?" is offered between the two.
       const remote = await app.cloud.pull();
       if (!remote) continue;
-      // A device from before versions were tracked: the newer plan wins, once.
-      if (!seen && +new Date(app.S.editedAt || 0) > +new Date(remote.editedAt) + 1000) return await save({ force: true });
-      if (seen && unsaved()) return await askWhich();   // edited while that was loading
-      await adoptRemote(remote);
-      return true;
+      if (Number(remote.data?.schema) > STATE_SCHEMA) {
+        app.S = await update((st) => { st.cloud.error = 'A newer version of Cadence saved your plan. Reload this page, or update the extension, to keep syncing.'; return st; });
+        render();
+        return false;
+      }
+      if (seen && unsaved()) return await askWhich();
+      // This device has never matched the account (it is from before versions
+      // were tracked, or its first save never arrived). The newer plan used to
+      // win, which threw away a whole plan without a word. Now one side is
+      // taken only when the other is empty; with work on both, the student
+      // is asked.
+      if (!seen) {
+        if (!hasSubstance(remote.data || {})) return await save({ force: true });
+        if (hasSubstance(app.S)) return await askWhich('signin');
+      }
+      // A change saved here by another page while that was loading is caught
+      // by adoptRemote, which looks at the plan as stored.
+      return (await adoptRemote(remote)) || await askWhich();
     }
     return false;
   } catch (e) {
@@ -620,10 +731,38 @@ async function settle({ force = false, saving = false } = {}) {
   }
 }
 
-/** Marks the plan as changed in two places and shows the screen that asks
-    which to keep. */
-async function askWhich() {
-  app.S = await update((st) => { st.cloud.conflict = 'diverged'; return st; });
+/** Is the account stored on this device the one this page is signed in to? */
+const storedAccountIsMine = (st) => st.account?.mode === 'cloud' && !!st.account.id && st.account.id === app.cloud?.user()?.id;
+
+/**
+ * Another open page signed out, or signed in to another account: this page
+ * lets go of the session it held (in memory only: the other page already
+ * signed it out) and shows what is stored now.
+ */
+async function followStoredAccount(stored) {
+  if (app.cloud?.signedIn && stored.account?.id !== app.cloud.user()?.id) await app.cloud.forget();
+  app.S = stored;
+  rebuildSync();
+  render();
+}
+
+/** Keeps this page in step when another open page signs out or in. */
+function watchStoredAccount() {
+  const check = async () => {
+    const stored = await loadState();
+    const was = app.S?.account || {}, now = stored.account || {};
+    if ((was.mode || 'none') === (now.mode || 'none') && (was.id || null) === (now.id || null)) return;
+    await followStoredAccount(stored);
+  };
+  window.addEventListener('storage', (e) => { if (e.key === stateKey()) check(); });
+  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && changes[stateKey()]) check(); });
+}
+
+/** Marks the plan as changed in two places (or, for a device that has never
+    matched the account, as two plans meeting at sign-in) and shows the screen
+    that asks which to keep. */
+async function askWhich(kind = 'diverged') {
+  app.S = await update((st) => { st.cloud.conflict = kind; return st; });
   app.stack = [];
   render();
   return false;
@@ -742,16 +881,20 @@ export async function restore(snapshot) {
   // brings back an old one. Gmail's and the email events are read from
   // storage, so a second open page cannot undo a Disconnect made in another,
   // and an Undo cannot bring back an email event the student deleted.
-  const stored = await loadState();
-  const next = {
-    ...snapshot, cloud: app.S.cloud, gmail: stored.gmail,
-    sources: { ...snapshot.sources, mail: stored.sources?.mail || snapshot.sources?.mail },
-    editedAt: new Date().toISOString()
-  };
-  // The plan was made around the email events the snapshot had; when they
-  // have changed since, it is made again around the ones kept.
-  if (JSON.stringify(next.sources.mail?.events || []) !== JSON.stringify(snapshot.sources?.mail?.events || [])) recompute(next);
-  app.S = await saveState(next);
+  // Built inside the stored plan's lock (store.js update), so a change another
+  // page saves at the same moment is not lost, and with the sync details as
+  // stored, not as this page last saw them.
+  app.S = await update((stored) => {
+    const next = {
+      ...snapshot, cloud: stored.cloud, gmail: stored.gmail,
+      sources: { ...snapshot.sources, mail: stored.sources?.mail || snapshot.sources?.mail },
+      editedAt: new Date().toISOString()
+    };
+    // The plan was made around the email events the snapshot had; when they
+    // have changed since, it is made again around the ones kept.
+    if (JSON.stringify(next.sources.mail?.events || []) !== JSON.stringify(snapshot.sources?.mail?.events || [])) recompute(next);
+    return next;
+  });
   updateBadge();
   render();
   pushSoon();
@@ -804,19 +947,12 @@ export function sessionsOn(k) {
 // The block whose timer is running, if any.
 export const runningSession = () => (app.S.plan?.sessions || []).find((s) => s.startedAt && !s.done) || null;
 
-/** The block to show as "now": the one running, else today's next one that has not ended. */
-export function currentSession() {
-  const running = runningSession();
-  if (running) return running;
-  const now = Date.now();
-  return sessionsOn(dateKey(new Date())).find((s) => !s.done && +new Date(s.end) > now) || null;
-}
+/** The block to show as "now": the one running, else tonight's next one
+    that has not ended (scheduler.js currentBlock). */
+export const currentSession = () => currentBlock(app.S, new Date());
 
-/** The first block planned after today, offered as a head start. */
-export function nextFutureSession() {
-  const today = dateKey(new Date());
-  return (app.S.plan?.sessions || []).find((s) => !s.done && dateKey(new Date(s.start)) > today) || null;
-}
+/** The first block planned after tonight, offered as a head start (scheduler.js nextDayBlock). */
+export const nextFutureSession = () => nextDayBlock(app.S, new Date());
 
 /** Homework as one ring: this week's planned homework blocks, done vs total. */
 export function schoolWeek(now = new Date()) {
@@ -879,7 +1015,9 @@ export async function checkIn(commitmentId, { minutes, feel = 'good', note = '',
     st.checkins.push(checkin);
     if (sessionId) {
       const s = findSession(st, sessionId);
-      if (s) Object.assign(s, { done: true, startedAt: null, actualMin: checkin.minutes, doneAt: checkin.at });
+      // Moved to when it happened (a block checked in before its time ends
+      // now), so the next plan does not book work on top of it.
+      if (s) { s.actualMin = checkin.minutes; settleBlock(s); Object.assign(s, { done: true, startedAt: null, doneAt: checkin.at }); }
     }
     settle = settleStreak(st, new Date());
   });
@@ -930,30 +1068,50 @@ export async function syncCanvas({ quiet = false } = {}) {
   const { toast } = await import('./ui.js');
   app.syncing = true; render();
   try {
+    // The Canvas site this panel is on, as the browser reports it. The page's
+    // own scripts can answer this frame's questions too, so the address it
+    // was told (app.ctx) is not what is saved or what links are checked by.
+    const host = canvasHere();
     app.courses = await canvas.listCourses();
     const nameById = Object.fromEntries(app.courses.map((c) => [c.id, c.name]));
-    const items = await canvas.fetchPlannerItems({ daysBack: 30, daysAhead: (app.S.settings.lookaheadDays ?? 14) + 16 });
+    const daysAhead = (app.S.settings.lookaheadDays ?? 14) + 16;
+    const span = { from: Date.now() - 30 * DAY, to: Date.now() + daysAhead * DAY };
+    const items = await canvas.fetchPlannerItems({ daysBack: 30, daysAhead });
     const fetched = items.map((i) => canvas.taskFromPlannerItem(i, nameById)).filter(Boolean);
     // Four courses at a time: one after another made a first sync take long
     // enough to look like nothing had been found.
     const mine = app.courses.filter((x) => /student/i.test(x.role)).slice(0, 10);
+    const swept = [];
     for (let i = 0; i < mine.length; i += 4) {
       const batch = await Promise.all(mine.slice(i, i + 4).map((c) => canvas.fetchCourseAssignments(c.id)
-        .then((list) => list.map((a) => canvas.taskFromAssignment(a, c)).filter(Boolean))
+        .then((list) => { swept.push({ id: c.id, assignments: list }); return list.map((a) => canvas.taskFromAssignment(a, c)).filter(Boolean); })
         .catch(() => [])));                       // one locked course shouldn't fail the sync
       for (const list of batch) fetched.push(...list);
     }
     let added = 0;
     await persist((st) => {
       st.courses = app.courses;
-      st.settings.canvasHost = app.ctx.origin || st.settings.canvasHost;
+      if (host) st.settings.canvasHost = host;
+      // Dismissed in the Canvas planner: not added back by the course list.
+      const { dismissed } = canvas.goneFromCanvas({}, { planner: { items } });
       for (const t of fetched) {
+        if (dismissed.has(t.id)) continue;
+        // Saved under its old key (a quiz or discussion by its own id): moved
+        // to the new one with everything the student did on it, or, if both
+        // are there, the twin is folded in and removed.
+        if (t.legacyId && st.tasks[t.legacyId]) rekeyTask(st, t.legacyId, t.id);
+        const { legacyId, ...fresh } = t;
+        fresh.url = canvas.onCanvas(t.url, host);
         const prev = st.tasks[t.id];
-        if (!prev) { st.tasks[t.id] = t; if (t.status !== 'done') added++; continue; }
+        if (!prev) { st.tasks[t.id] = fresh; if (t.status !== 'done') added++; continue; }
         if (t.description && prev.description && t.description !== prev.description) { prev.guideData = null; prev.guideAI = null; }
-        Object.assign(prev, { title: t.title, due: t.due, points: t.points, url: t.url, description: t.description || prev.description, courseName: t.courseName || prev.courseName });
+        Object.assign(prev, { title: t.title, due: t.due, points: t.points, url: fresh.url, description: t.description || prev.description, courseName: t.courseName || prev.courseName });
         if (t.status === 'done' && prev.status !== 'done') { prev.status = 'done'; prev.completedAt = t.completedAt || new Date().toISOString(); }
       }
+      // Deleted, unpublished or dismissed in Canvas, as far as complete lists
+      // show: removed, unless the student did something with it.
+      const { gone } = canvas.goneFromCanvas(st.tasks, { planner: { items, ...span }, courses: swept });
+      for (const id of gone) if (untouched(st, st.tasks[id])) delete st.tasks[id];
       st.lastSync = new Date().toISOString();
     });
     if (!quiet) toast(added ? `Added ${added} new assignment${added === 1 ? '' : 's'} from Canvas` : "You're caught up with Canvas");
@@ -963,6 +1121,30 @@ export async function syncCanvas({ quiet = false } = {}) {
   } finally {
     app.syncing = false; render();
   }
+}
+
+/**
+ * Moves a task saved under one id to another, with its progress: its logged
+ * times and its blocks follow it. When the other id is already taken (both
+ * copies were saved), the one the student did something with is kept and
+ * the two are folded into one: finished if either is, the estimate the
+ * student set, and the blocks of both.
+ */
+export function rekeyTask(st, from, to) {
+  const old = st.tasks[from];
+  if (!old || from === to) return;
+  const kept = st.tasks[to];
+  const touched = (t) => !!(t.userEstimateMin || t.actualMin || t.pinned || t.status !== 'todo');
+  const base = kept && !touched(old) ? kept : { ...(kept || {}), ...old };
+  st.tasks[to] = {
+    ...base, id: to,
+    status: [old.status, kept?.status].includes('done') ? 'done' : base.status,
+    userEstimateMin: old.userEstimateMin || kept?.userEstimateMin || base.userEstimateMin || null
+  };
+  delete st.tasks[from];
+  for (const l of st.logs || []) if (l.taskId === from) l.taskId = to;
+  for (const s of st.plan?.sessions || []) if (s.taskId === from) s.taskId = to;
+  if (st.dismissed?.[from]) { st.dismissed[to] = true; delete st.dismissed[from]; }
 }
 
 /** With the student's own key, asks the model for better estimates of
@@ -1043,6 +1225,17 @@ export async function refreshSources({ only = null, quiet = false } = {}) {
  * Push opted-in blocks to Google Calendar. Safe to call often: it reconciles
  * against what Cadence wrote before rather than creating duplicates.
  */
+/** What a push to Google Calendar says when it is done: what went wrong if
+    anything did (a block it could not take off is not "already matches"),
+    else what changed. */
+export function pushSummary(res) {
+  if (res.errors?.length) return `Couldn't update Google Calendar: ${res.errors[0]}`;
+  const changed = res.created + res.updated + res.deleted;
+  return changed
+    ? `Google Calendar updated: ${[res.created && `${res.created} added`, res.updated && `${res.updated} moved`, res.deleted && `${res.deleted} removed`].filter(Boolean).join(', ')}`
+    : 'Google Calendar already matches your plan';
+}
+
 export async function pushGoogleBlocks({ quiet = false } = {}) {
   const g = app.S.sources?.google;
   if (!g?.enabled || !g.push) return null;
@@ -1055,12 +1248,7 @@ export async function pushGoogleBlocks({ quiet = false } = {}) {
       st.sources.google.lastPush = new Date().toISOString();
       st.sources.google.pushError = res.errors[0] || null;
     }, { recalc: false, edit: false });
-    if (!quiet) {
-      const changed = res.created + res.updated + res.deleted;
-      toast(changed
-        ? `Google Calendar updated: ${[res.created && `${res.created} added`, res.updated && `${res.updated} moved`, res.deleted && `${res.deleted} removed`].filter(Boolean).join(', ')}`
-        : 'Google Calendar already matches your plan');
-    }
+    if (!quiet) toast(pushSummary(res));
     return res;
   } catch (e) {
     await persist((st) => { st.sources.google.pushError = e.message; }, { recalc: false, edit: false });

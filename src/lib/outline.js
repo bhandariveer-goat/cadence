@@ -19,6 +19,8 @@
 // same card is built on the device from what Cadence already knows about the
 // assignment: its guide (lib/guide.js).
 
+import { fetchJsonWithin } from './util.js';
+
 export const OUTLINE_LIMITS = {
   asks: 200,
   steps: { count: 6, chars: 90 },
@@ -81,7 +83,7 @@ export const OUTLINE_TOOL = {
 /** One line, tidied: no line breaks, no em dashes, cut at a word if too long. */
 function line(value, chars) {
   let s = String(value ?? '').replace(/\s+/g, ' ').replace(/\s*\u2014\s*/g, ', ').replace(/^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+/, '').trim();
-  if (s.length > chars) s = `${s.slice(0, chars).replace(/\s+\S*$/, '')}…`;
+  if (s.length > chars) s = `${s.slice(0, chars - 1).replace(/\s+\S*$/, '')}…`;   // the … is one of the chars
   return s;
 }
 
@@ -93,9 +95,12 @@ export function sanitizeOutline(raw) {
   if (!raw || typeof raw !== 'object') return null;
   let budget = OUTLINE_LIMITS.total;
   const take = (s) => { if (!s || ANSWERISH.test(s) || s.length > budget) return ''; budget -= s.length; return s; };
-  const list = (v, { count, chars }) => (Array.isArray(v) ? v : []).map((x) => take(line(x, chars))).filter(Boolean).slice(0, count);
+  // Only text counts: a step the model sent as an object would otherwise
+  // reach the student as "[object Object]".
+  const text = (x, chars) => (typeof x === 'string' ? take(line(x, chars)) : '');
+  const list = (v, { count, chars }) => (Array.isArray(v) ? v : []).map((x) => text(x, chars)).filter(Boolean).slice(0, count);
   const out = {
-    asks: take(line(raw.asks, OUTLINE_LIMITS.asks)),
+    asks: text(raw.asks, OUTLINE_LIMITS.asks),
     steps: list(raw.steps, OUTLINE_LIMITS.steps),
     structure: list(raw.structure, OUTLINE_LIMITS.structure),
     review: list(raw.review, OUTLINE_LIMITS.review),
@@ -160,13 +165,12 @@ export function offlineOutline(task, guide = {}) {
 
 /** Ask Cadence's server for an outline. Throws with the server's reason when it says no. */
 export async function requestOutline(endpoint, getToken, assignment) {
-  const res = await fetch(endpoint, {
+  // Cadence's server answers within ten seconds; twenty allows for the way there.
+  const { res, data } = await fetchJsonWithin(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${await getToken()}` },
     body: JSON.stringify({ mode: 'outline', assignment })
-  });
-  let data = null;
-  try { data = await res.json(); } catch { /* not JSON: a host error page */ }
+  }, 20000);
   if (!res.ok) throw new Error(data?.error || `The assistant answered ${res.status}`);
   const outline = sanitizeOutline(data?.outline);
   if (!outline) throw new Error('The assistant sent an empty outline');

@@ -7,8 +7,9 @@
 
 import * as canvasFeed from './canvasFeed.js';
 import * as google from './googleCalendar.js';
-import { parseICS } from '../calendar.js';
+import { readICS, icsNotes } from '../calendar.js';
 import { inLocalTime } from '../mailEvents.js';
+import { withLock, loadState } from '../store.js';
 
 export const SOURCE_META = {
   canvasFeed: { label: 'Canvas calendar feed', short: 'Canvas' },
@@ -41,7 +42,9 @@ export const LINK_FEEDS = {
  */
 const ID_PREFIX = { googleFeed: 'gfeed', outlookFeed: 'ofeed', icloudFeed: 'ifeed' };
 /** Fetches a calendar link (Google, Outlook or iCloud) and reads it as busy
-    events, leaving out "free" ones and anything that is not a calendar. */
+    events, leaving out "free" ones and anything that is not a calendar. Also
+    returns, as a warning, what in it Cadence could not read (a repeat pattern
+    or a time zone it does not know), so the student is told, not misled. */
 async function fetchLinkFeed(id, url, horizonDays, fetchImpl) {
   const name = LINK_FEEDS[id].name;
   const res = await fetchImpl(url);
@@ -52,9 +55,15 @@ async function fetchLinkFeed(id, url, horizonDays, fetchImpl) {
   }
   const text = await res.text();
   if (!text.includes('BEGIN:VCALENDAR')) throw new Error("That link didn't return a calendar");
-  return parseICS(text, { horizonDays })
-    .filter((e) => !e.transparent)
-    .map((e) => ({ ...e, id: `${ID_PREFIX[id]}_${e.id}`, source: id, description: '', url: '' }));
+  // Busy time only matters as far ahead as anything is planned: a one-off
+  // event years away is not kept.
+  const { events, notes } = readICS(text, { horizonDays, singleHorizonDays: horizonDays });
+  return {
+    events: events
+      .filter((e) => !e.transparent)
+      .map((e) => ({ ...e, id: `${ID_PREFIX[id]}_${e.id}`, source: id, description: '', url: '' })),
+    warning: icsNotes(notes) || null
+  };
 }
 
 /** A source that has never been connected. */
@@ -82,14 +91,17 @@ export async function runSource(id, state, deps = {}) {
   if (id === 'canvasFeed') {
     if (!cfg.url) throw new Error('No Canvas feed URL saved');
     const { assignments, events } = await canvasFeed.fetchCanvasFeed(cfg.url, { horizonDays: horizon, ...(deps.feedFetch ? { fetchImpl: deps.feedFetch } : {}) });
-    return { assignments, events };
+    // The link these came from: only a list read from the link saved now
+    // shows that an assignment is gone (replanner.js dropGoneFeedTasks).
+    return { assignments, events, readFrom: cfg.url };
   }
 
   if (LINK_FEEDS[id]) {
     const name = LINK_FEEDS[id].name;
     if (!cfg.url) throw new Error(`No ${name} link saved`);
     if (!deps.serverFetch) throw new Error(`${name} links need Cadence's server, which this copy is not set up with`);
-    return { assignments: [], events: await fetchLinkFeed(id, cfg.url, horizon, deps.serverFetch) };
+    const { events, warning } = await fetchLinkFeed(id, cfg.url, horizon, deps.serverFetch);
+    return { assignments: [], events, ...(warning ? { warning } : {}) };
   }
 
   if (id === 'google') {
@@ -139,6 +151,7 @@ export function applyResults(state, results) {
       lastTry: r.at,
       events: r.ok ? (r.events || []) : prev.events,
       assignments: r.ok ? (r.assignments || prev.assignments) : prev.assignments,
+      readFrom: r.ok ? (r.readFrom || null) : (prev.readFrom || null),
       ...(r.calendars ? { calendars: r.calendars } : {})
     };
   }
@@ -153,7 +166,7 @@ export function applyImported(state, id, { assignments = [], events = [] }) {
   state.sources ||= {};
   const prev = state.sources[id] || emptySource();
   state.sources[id] = {
-    ...prev, enabled: true, fromFile: true, syncing: false, error: null,
+    ...prev, enabled: true, fromFile: true, syncing: false, error: null, readFrom: null,
     assignments, events, lastSync: new Date().toISOString(), lastTry: new Date().toISOString()
   };
   return state;
@@ -185,21 +198,109 @@ export function sourceAssignments(state) {
   return out;
 }
 
+// Writing to Google Calendar, one push at a time across every Cadence page
+// and the background worker (an extension's pages and its worker share these
+// locks). Two pushes that overlapped each added the blocks the calendar was
+// missing, so every new block appeared twice.
+export const PUSH_LOCK = 'cadence-google-push';
+
+/** Runs `fn(state)` holding the push lock, `state` being the plan as stored
+    at that moment rather than a copy made before the wait: another page or
+    the background worker may have changed it since (another plan, another
+    calendar, adding turned off). `fn` must not push itself: it would wait for
+    ever. */
+export const withPushLock = (fn) => withLock(PUSH_LOCK, async () => fn(await loadState()));
+
+// A Google sign-in that may write to the calendar.
+const writeToken = (g, interactive) => google.freshToken(g, { scopes: [google.SCOPES.read, google.SCOPES.write], interactive });
+
 /**
  * Mirror opted-in Cadence blocks onto Google Calendar.
  *
  * Needs the write scope, which is requested only when the student turns this
  * on. Returns what changed so callers can report it; throws only when the
- * whole run fails (auth), never for a single event.
+ * whole run fails (the sign-in, or Google not answering), never for a single
+ * event. It runs in the push lock, from the plan as stored when its turn
+ * comes: `asked` is the copy the caller had, which only says whether there
+ * is anything to do.
  */
-export async function pushGoogle(state, deps = {}, { daysAhead = 21 } = {}) {
-  const g = state.sources?.google;
-  if (!g?.enabled || !g.push) return null;
+export async function pushGoogle(asked, deps = {}, { daysAhead = 21 } = {}) {
+  if (!asked?.sources?.google?.enabled || !asked.sources.google.push) return null;
   const { pushableBlocks } = await import('../replanner.js');
-  const token = await google.freshToken(g, { scopes: [google.SCOPES.read, google.SCOPES.write], interactive: deps.interactive !== false });
-  const desired = pushableBlocks(state, { daysAhead });
-  const result = await google.reconcileBlocks(token, g.pushCalendarId || 'primary', desired, { daysAhead });
-  return { ...result, desired: desired.length };
+  return withPushLock(async (state) => {
+    const g = state.sources?.google;
+    if (!g?.enabled || !g.push) return null;
+    const token = await writeToken(g, deps.interactive !== false);
+    const desired = pushableBlocks(state, { daysAhead });
+    const result = await google.reconcileBlocks(token, g.pushCalendarId || 'primary', desired, { daysAhead, now: Date.now() });
+    return { ...result, desired: desired.length };
+  });
+}
+
+/**
+ * Takes every event Cadence added back off the calendar it writes to
+ * (googleCalendar.js removeAllBlocks: only events carrying Cadence's tag,
+ * never the student's own), then calls `then(count)`, and returns the count.
+ * When any could not be removed it throws before `then`, so a caller that
+ * turns adding off there leaves it on to try again, rather than leave events
+ * behind that Cadence no longer looks after. It runs in the push lock, so no
+ * push can add the blocks back between the two.
+ */
+export function removePushed({ then = null, interactive = true } = {}) {
+  return withPushLock(async (state) => {
+    const g = state.sources?.google || {};
+    let removed = 0;
+    try { removed = await google.removeAllBlocks(await writeToken(g, interactive), g.pushCalendarId || 'primary'); } catch (e) {
+      // A calendar that no longer exists (the student deleted it on Google)
+      // took Cadence's events with it, as in movePush. Counted as a failure,
+      // it left adding on with a "try again" that could only fail again.
+      if (e.code !== 404) throw e;
+    }
+    if (then) await then(removed);
+    return removed;
+  });
+}
+
+/**
+ * Changes the calendar Cadence writes its blocks to. Its events on the one it
+ * wrote to before are taken off that one first (only events carrying its
+ * tag), so none are left there that Cadence no longer looks after. If that
+ * fails, this throws and `then` is not called: the blocks keep going where
+ * they went. `then(id)` stores the new choice inside the push lock, so no
+ * push can write to the old calendar after it was cleared. Returns the
+ * calendar written to before.
+ */
+export function movePush(to, { then, interactive = true } = {}) {
+  return withPushLock(async (state) => {
+    const g = state.sources?.google || {};
+    const from = g.pushCalendarId || 'primary';
+    // "primary" is Google's name for the student's main calendar, which the
+    // list of calendars gives by its own id.
+    const main = (g.calendars || []).find((c) => c.primary)?.id;
+    const same = (a, b) => a === b || (!!main && [a, b].every((id) => id === 'primary' || id === main));
+    if (!same(to, from)) {
+      const token = await writeToken(g, interactive);
+      try { await google.removeAllBlocks(token, from); } catch (e) {
+        // A calendar that no longer exists took Cadence's events with it. On
+        // one the student may now only read (Google refuses, 403), Cadence
+        // can take nothing off, now or later: refusing to move kept it
+        // writing where it no longer could, with no way to change that. A
+        // refusal for another reason (too many requests) keeps it where it is.
+        const gone = e.code === 404;
+        const readOnly = e.code === 403 && !(await mayWrite(token, from));
+        if (!gone && !readOnly) throw e;
+      }
+    }
+    await then(to);
+    return from;
+  });
+}
+
+// Whether Google's list of the student's calendars says they may still change
+// events on calendar `id`. Not knowing counts as yes.
+async function mayWrite(token, id) {
+  const calendars = await google.listCalendars(token).catch(() => null);
+  return !calendars || calendars.some((c) => (c.id === id || (id === 'primary' && c.primary)) && c.canWrite);
 }
 
 export { canvasFeed, google };

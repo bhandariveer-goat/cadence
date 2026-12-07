@@ -77,7 +77,7 @@ export function viewOnboarding() {
     <h1>${list.length ? 'Check the details' : 'One last thing'}</h1>
     <p class="lead">${list.length ? 'These are guesses. Tap one to set its days and times.' : 'When is school? Cadence keeps those hours clear and plans work after the last bell.'}</p>
     ${list.length ? `<div class="card flush">
-      ${list.map((c) => `<div class="item tap k-activity" style="--c:${activityColor(c)}" data-act="edit-commit" data-id="${c.id}" role="button" tabindex="0">
+      ${list.map((c) => `<div class="item tap k-activity" style="--c:${activityColor(c)}" data-act="edit-commit" data-id="${esc(c.id)}" role="button" tabindex="0">
         <span class="kind-ic">${svg(KIND_ICON[c.kind] || I.star)}</span>
         <div class="grow"><div class="t">${esc(c.title)}</div><div class="m">${esc(scheduleLabel(c, daysLabel))}</div></div>
         ${svg(I.edit, 18)}</div>`).join('')}

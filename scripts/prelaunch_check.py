@@ -41,6 +41,7 @@ Being found, and being shared (scripts/stamp_pages.py writes most of this):
   * every link from one page to another goes somewhere that exists
 """
 import datetime
+import json
 import re
 import subprocess
 import sys
@@ -682,6 +683,14 @@ for p in list(ROOT.rglob('*')):
             continue
         leaks.append(f'{p.relative_to(ROOT)}: {m.group(0)[:16]}')
 check('Nothing that looks like a secret is committed', not leaks, '; '.join(leaks[:4]))
+
+# The extension reaches Canvas only over https: a calendar link and the
+# student's Canvas session are never sent in the clear.
+manifest = json.loads(everything['manifest.json'] or '{}')
+canvas_patterns = list(manifest.get('host_permissions', [])) + [m for c in manifest.get('content_scripts', []) for m in c.get('matches', [])] \
+    + [m for w in manifest.get('web_accessible_resources', []) for m in w.get('matches', [])]
+plain = [m for m in canvas_patterns if re.search(r'instructure\.com|canvaslms\.com', m) and not m.startswith('https://')]
+check('The extension reaches Canvas sites over https only', canvas_patterns and not plain, ', '.join(plain))
 
 check('The service worker only removes itself', 'unregister()' in read('sw.js') and 'caches.open' not in read('sw.js'))
 check('No page registers a service worker', not any('serviceWorker.register' in t for t in everything.values()))

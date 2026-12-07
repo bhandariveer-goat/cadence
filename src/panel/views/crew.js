@@ -8,6 +8,17 @@ import { fmtMinutes } from '../../lib/util.js';
 import { svg, I, esc, avatar, ring, sheet, toast, ago, plural, daysUntil, KIND_ICON, copyText, activityColor } from '../ui.js';
 import { ART } from './parts.js';
 
+// A club's goal is written by its leader and stored as they sent it, so it is
+// read here the way the database reads it (club_sessions in
+// supabase/schema.sql): times a week as a whole number from 1 to 7, whatever
+// was stored, and a big day only when it has a name and a real date.
+export const weeklySessions = (cm) => (typeof cm?.sessions === 'number' && Number.isFinite(cm.sessions) ? Math.min(7, Math.max(1, Math.round(cm.sessions))) : 1);
+export function clubEvent(cm) {
+  const e = cm?.event;
+  if (!e || typeof e !== 'object' || typeof e.label !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(String(e.date || ''))) return null;
+  return { label: e.label.slice(0, 100), date: e.date };
+}
+
 const FEEL_WORD = { great: 'Felt great', good: '', tough: 'Tough one' };
 
 /** The Crew tab: partners with their week's ring, clubs and classes, and
@@ -78,7 +89,7 @@ function connectCrew(teacher) {
 /** A partner: their avatar inside this week's ring (or on its own when the
     server sends no progress for them), first name and streak. */
 function personTile(p) {
-  return `<button class="person" data-act="open-person" data-id="${p.id}">
+  return `<button class="person" data-act="open-person" data-id="${esc(p.id)}">
     ${p.weekPct == null ? avatar(p, 56) : ring({ pct: p.weekPct, size: 56, stroke: 4, inner: avatar(p, 44), label: `${p.name}: ${Math.round(p.weekPct * 100)}% this week` })}
     <span class="name">${esc(p.name.split(' ')[0])}</span>
     ${p.streak ? `<span class="streak">${svg(I.flame, 11)}${p.streak}</span>` : ''}
@@ -88,12 +99,13 @@ function personTile(p) {
 /** A club or class on the Crew tab: its goal, how often, the countdown to its
     big day, how many members, and the team's ring for the week. */
 function clubCard(c) {
-  const days = c.commitment?.event?.date ? daysUntil(c.commitment.event.date) : null;
-  return `<button class="card tap row k-event" data-act="open-club" data-id="${c.id}">
+  const event = clubEvent(c.commitment);
+  const days = event ? daysUntil(event.date) : null;
+  return `<button class="card tap row k-event" data-act="open-club" data-id="${esc(c.id)}">
     <span class="kind-ic">${svg(c.kind === 'class' ? I.school : I.users)}</span>
     <div class="grow">
       <div class="card-title">${esc(c.name)} ${c.role === 'leader' ? '<span class="pill accent">Leader</span>' : ''}</div>
-      <div class="card-sub">${esc(c.commitment?.title || 'Team goal')} · ${c.commitment?.sessions || 1}× a week${days != null && days >= 0 ? ` · ${esc(c.commitment.event.label)} in ${days}d` : ''}</div>
+      <div class="card-sub">${esc(c.commitment?.title || 'Team goal')} · ${weeklySessions(c.commitment)}× a week${days != null && days >= 0 ? ` · ${esc(event.label)} in ${days}d` : ''}</div>
       <div class="card-sub mt0">${plural(c.memberCount || 1, 'member')}</div>
     </div>
     ${ring({ pct: c.teamPct || 0, size: 48, stroke: 4, inner: `<b class="ring-num">${Math.round((c.teamPct || 0) * 100)}%</b>`, label: 'Team this week' })}
@@ -118,7 +130,7 @@ export function feedCard(f) {
     <div class="feed-actions">
       ${f.mine
         ? `<span class="small muted">${f.kudos.length ? `${svg(I.thumb, 14)} ${plural(f.kudos.length, 'kudo')}` : 'Shared with your crew'}</span>`
-        : `<button class="kudos ${mine ? 'on' : ''}" data-act="kudos" data-id="${f.id}" aria-pressed="${mine}">${svg(I.thumb, 18)}<span>${mine ? 'Kudos' : 'Give kudos'}${others + (mine ? 1 : 0) ? ` · ${others + (mine ? 1 : 0)}` : ''}</span></button>`}
+        : `<button class="kudos ${mine ? 'on' : ''}" data-act="kudos" data-id="${esc(f.id)}" aria-pressed="${mine}">${svg(I.thumb, 18)}<span>${mine ? 'Kudos' : 'Give kudos'}${others + (mine ? 1 : 0) ? ` · ${others + (mine ? 1 : 0)}` : ''}</span></button>`}
     </div>
   </div>`;
 }
@@ -138,7 +150,8 @@ export function viewClub() {
   }
   const c = cached;
   const leader = c.role === 'leader';
-  const days = c.commitment?.event?.date ? daysUntil(c.commitment.event.date) : null;
+  const event = clubEvent(c.commitment);
+  const days = event ? daysUntil(event.date) : null;
   const behind = c.members.filter((m) => m.weekPct < 1);
   const adopted = (app.S.commitments || []).some((x) => x.clubId === c.id && !x.archived);
   const who = c.kind === 'class' ? 'students' : 'members';
@@ -150,7 +163,7 @@ export function viewClub() {
         ${ring({ pct: c.teamPct, size: 112, stroke: 8, inner: `<b class="ring-num lg">${Math.round(c.teamPct * 100)}%</b>`, label: 'Team progress this week' })}
       </div>
       <h1>${esc(c.name)}</h1>
-      <p>${esc(c.commitment?.title || 'Team goal')} · ${c.commitment?.sessions || 1}× a week${days != null && days >= 0 ? ` · <b>${esc(c.commitment.event.label)}</b> in ${plural(days, 'day')}` : ''}</p>
+      <p>${esc(c.commitment?.title || 'Team goal')} · ${weeklySessions(c.commitment)}× a week${days != null && days >= 0 ? ` · <b>${esc(event.label)}</b> in ${plural(days, 'day')}` : ''}</p>
     </section>
 
     ${leader ? `
@@ -178,9 +191,9 @@ export function viewClub() {
           ${avatar(m, 38)}
           <div class="grow"><div class="t">${esc(m.name)}</div>
             <div class="m">${m.weekPct >= 1 ? 'Hit the goal' : m.weekPct > 0 ? 'Partway there' : 'Not yet this week'}${m.streak ? ` · ${svg(I.flame, 12)} ${m.streak}` : ''}</div></div>
-          ${leader && m.weekPct < 1 ? `<button class="btn small ghost" data-act="club-nudge" data-id="${m.id}" data-name="${esc(m.name)}">${svg(I.bolt, 14)} Nudge</button>` : ''}
+          ${leader && m.weekPct < 1 ? `<button class="btn small ghost" data-act="club-nudge" data-id="${esc(m.id)}" data-name="${esc(m.name)}">${svg(I.bolt, 14)} Nudge</button>` : ''}
           ${ring({ pct: m.weekPct, color: 'var(--green)', size: 34, stroke: 4, label: `${m.name} this week` })}
-          ${leader ? `<button class="btn small ghost danger" data-act="club-remove" data-id="${m.id}" data-name="${esc(m.name)}">Remove</button>` : ''}
+          ${leader ? `<button class="btn small ghost danger" data-act="club-remove" data-id="${esc(m.id)}" data-name="${esc(m.name)}">Remove</button>` : ''}
         </div>`).join('') || '<div class="item"><div class="grow small muted">No one else yet. Share the code.</div></div>'}
     </div>
 
@@ -213,7 +226,7 @@ async function kudos(el) {
   const i = item.kudos.indexOf('me');
   if (i >= 0) item.kudos.splice(i, 1); else item.kudos.push('me');
   render();
-  const btn = document.querySelector(`[data-act="kudos"][data-id="${item.id}"]`);
+  const btn = document.querySelector(`[data-act="kudos"][data-id="${CSS.escape(item.id)}"]`);
   if (btn && i < 0) btn.classList.add('pop');
   try { await app.sync.kudos(item.id); } catch (e) { toast(e.message); loadCrew({ force: true }); }
 }
@@ -469,7 +482,7 @@ async function createClub() {
   try {
     const club = await app.sync.createClub({
       name, kind: String(res.get('kind') || 'club'),
-      commitment: { title: String(res.get('goal') || '').trim() || 'Weekly goal', sessions: Math.max(1, Number(res.get('sessions')) || 1), event: eventLabel || eventDate ? { label: eventLabel || 'Big day', date: eventDate } : null }
+      commitment: { title: String(res.get('goal') || '').trim() || 'Weekly goal', sessions: weeklySessions({ sessions: Number(res.get('sessions')) }), event: eventLabel || eventDate ? { label: eventLabel || 'Big day', date: eventDate } : null }
     });
     await loadCrew({ force: true });
     toast(`${name} is ready. Share the code.`);
@@ -531,8 +544,8 @@ export const actions = {
     const club = app.clubDetail?.[app.clubId];
     if (!club) return;
     const c = newCommitment({
-      title: club.commitment?.title || club.name, kind: 'club', clubId: club.id, org: club.name,
-      schedule: { mode: 'flexible' }, target: { sessions: club.commitment?.sessions || 1, minutes: 60 }, event: club.commitment?.event || null
+      title: (typeof club.commitment?.title === 'string' && club.commitment.title.trim().slice(0, 200)) || club.name, kind: 'club', clubId: club.id, org: club.name,
+      schedule: { mode: 'flexible' }, target: { sessions: weeklySessions(club.commitment), minutes: 60 }, event: clubEvent(club.commitment)
     });
     await persist((st) => { st.commitments.push(c); });
     toast(`${c.title} is on your plan`);

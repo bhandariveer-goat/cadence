@@ -67,6 +67,39 @@ const CORS = {
 // A JSON reply that is never cached.
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
+// Netlify ends a function at ten seconds and sends the browser its own error
+// page, with nothing given back. So the whole request has nine: the database's
+// calls each get a short limit of their own, the model gets what is left less
+// a little, and that little is for giving the question back if the model fails.
+const BUDGET_MS = 9000;
+const DB_MS = 2000;
+const REFUND_MS = 700;
+
+/** A request to the database that gives up after `ms`, its answer read
+    within the same time. Throws when the network fails or time runs out. */
+async function dbCall(ms, url, init) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), ms);
+  try {
+    const res = await fetch(url, { ...init, signal: stop.signal });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    return { ok: res.ok, status: res.status, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** How long a model may take: what is left of the request's nine seconds,
+    less time to give the question back if it fails, and at least a second. */
+const modelTime = (deadline) => Math.max(1000, deadline - Date.now() - REFUND_MS - 100);
+
+// A reply the browser would only throw away: cut off, or (for a question)
+// saying and doing nothing. It is not charged, like any other failure.
+const unusable = (reply, isStep) => reply?.stop_reason === 'max_tokens'
+  || (!isStep && !(reply?.content || []).some((b) => (b?.type === 'text' && String(b.text || '').trim()) || b?.type === 'tool_use'));
+
 /** The assistant's server. Checks the student's sign-in, checks the request
     (a conversation, or outline mode for one assignment), counts it against
     the day's limits (per account, per site, and a share for accounts without
@@ -75,6 +108,7 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
 export default async (req) => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   if (req.method !== 'POST') return json(405, { error: 'Use POST.' });
+  const deadline = Date.now() + BUDGET_MS;
 
   const keys = { groq: process.env.GROQ_API_KEY, gemini: process.env.GEMINI_API_KEY, anthropic: process.env.ANTHROPIC_API_KEY };
   const picked = pickProvider(CONFIG.assistant, {
@@ -94,11 +128,14 @@ export default async (req) => {
 
   let who;
   try {
-    who = await fetch(`${supabaseUrl}/auth/v1/user`, { headers: identity });
+    who = await dbCall(DB_MS, `${supabaseUrl}/auth/v1/user`, { headers: identity });
   } catch {
     return json(502, { error: 'Could not check your sign-in. Try again.' });
   }
-  if (!who.ok) return json(401, { error: 'Your session ended. Sign in again.' });
+  // Only Supabase saying the token is no good means the session ended; its
+  // being down or busy is not something signing in again would fix.
+  if (who.status === 401 || who.status === 403) return json(401, { error: 'Your session ended. Sign in again.' });
+  if (!who.ok) return json(502, { error: 'Could not check your sign-in. Try again.' });
 
   let body;
   try { body = await req.json(); } catch { return json(400, { error: 'Send JSON.' }); }
@@ -124,30 +161,30 @@ export default async (req) => {
   const siteLimit = Math.max(1, Number(process.env.AGENT_DAILY_TOTAL) || 1500);
   let row;
   try {
-    const bump = await fetch(`${supabaseUrl}/rest/v1/rpc/bump_agent_usage`, {
+    const bump = await dbCall(DB_MS, `${supabaseUrl}/rest/v1/rpc/bump_agent_usage`, {
       method: 'POST', headers: { ...identity, 'content-type': 'application/json' }, body: JSON.stringify({ is_step: isStep })
     });
     if (!bump.ok) return json(502, { error: 'Could not check your usage. Try again.' });
-    const counted = await bump.json();
-    row = Array.isArray(counted) ? counted[0] : counted;
+    row = Array.isArray(bump.data) ? bump.data[0] : bump.data;
   } catch {
     return json(502, { error: 'Could not check your usage. Try again.' });
   }
-  const mine = Number(row?.mine), total = Number(row?.total);
-  // No count, no request: a check that cannot be read is treated as failed.
-  if (!Number.isFinite(mine) || !Number.isFinite(total)) return json(502, { error: 'Could not check your usage. Try again.' });
-  // The lower of the database's limit for this kind of account and AGENT_DAILY_LIMIT.
-  const cap = Math.min(limit, Number(row.cap) || limit);
-  const remaining = Math.max(0, cap - mine);
-
   // Whatever the database counted is given back when the request goes no
-  // further: refused here, or failed upstream (refund_agent_usage). A refused
+  // further: refused here, or failed upstream (refund, below). A refused
   // request moving the day's totals would let throwaway accounts push the
   // total over for everyone.
-  const refund = () => (row.ticket ? fetch(`${supabaseUrl}/rest/v1/rpc/refund_agent_usage`, {
+  const refund = () => (row?.ticket ? dbCall(REFUND_MS, `${supabaseUrl}/rest/v1/rpc/refund_agent_usage`, {
     method: 'POST', headers: { ...identity, 'content-type': 'application/json' }, body: JSON.stringify({ ticket_id: row.ticket })
   }).catch(() => {}) : Promise.resolve());
   const refuse = async (body) => { await refund(); return json(429, body); };
+
+  const mine = Number(row?.mine), total = Number(row?.total);
+  // No count, no request: a check that cannot be read is treated as failed,
+  // and whatever it did count is given back.
+  if (!Number.isFinite(mine) || !Number.isFinite(total)) { await refund(); return json(502, { error: 'Could not check your usage. Try again.' }); }
+  // The lower of the database's limit for this kind of account and AGENT_DAILY_LIMIT.
+  const cap = Math.min(limit, Number(row.cap) || limit);
+  const remaining = Math.max(0, cap - mine);
 
   if (isStep) {
     // A question already under way may finish; steps beyond six for each
@@ -159,11 +196,12 @@ export default async (req) => {
     if (row.anon_account && Number(row.anon_total) > siteLimit * 0.3) return refuse({ error: 'The assistant is busy right now. Add an email to your account to keep using it, or try again later.' });
   }
 
+  const ms = modelTime(deadline);
   const res = outline
-    ? (provider === 'groq' ? await outlineGroq(keys.groq, body.assignment)
-      : provider === 'gemini' ? await outlineGemini(keys.gemini, body.assignment) : await outlineClaude(keys.anthropic, body.assignment))
-    : provider === 'groq' ? await askGroq(keys.groq, body.messages, email)
-      : provider === 'gemini' ? await askGemini(keys.gemini, body.messages, email) : await askClaude(keys.anthropic, body.messages, email);
+    ? (provider === 'groq' ? await outlineGroq(keys.groq, body.assignment, ms)
+      : provider === 'gemini' ? await outlineGemini(keys.gemini, body.assignment, ms) : await outlineClaude(keys.anthropic, body.assignment, ms))
+    : provider === 'groq' ? await askGroq(keys.groq, body.messages, email, ms, isStep)
+      : provider === 'gemini' ? await askGemini(keys.gemini, body.messages, email, ms, isStep) : await askClaude(keys.anthropic, body.messages, email, ms, isStep);
   if (!res.ok) { await refund(); return res; }
   res.headers.set('x-cadence-remaining', String(remaining));
   return res;
@@ -177,33 +215,47 @@ const failed = (status) => {
 };
 
 /** One turn of the conversation with Claude, with the site's model, instructions and tools. */
-async function askClaude(key, messages, email) {
-  let upstream;
+async function askClaude(key, messages, email, ms = 9000, isStep = false) {
+  // Gives up before Netlify's ten-second limit, like the other two: past it
+  // the student gets the host's error page and the question is not given back.
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), ms);
+  let upstream, text;
   try {
     upstream = await fetch(API_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': API_VERSION, 'anthropic-beta': BETAS },
-      body: JSON.stringify(requestBody(messages, { email }))
+      body: JSON.stringify(requestBody(messages, { email })),
+      signal: stop.signal
     });
+    text = await upstream.text();
   } catch {
-    return json(502, { error: 'The assistant could not be reached. Try again.' });
+    return stop.signal.aborted
+      ? json(504, { error: 'The assistant took too long to answer.' })
+      : json(502, { error: 'The assistant could not be reached. Try again.' });
+  } finally {
+    clearTimeout(timer);
   }
-  const text = await upstream.text();
   if (!upstream.ok) return failed(upstream.status);
+  // Passed on as it came, but only when it is a reply the browser can use.
+  let reply = null;
+  try { reply = JSON.parse(text); } catch { /* not JSON: a failure */ }
+  if (!reply || !Array.isArray(reply.content) || unusable(reply, isStep)) return failed(502);
   return new Response(text, { status: 200, headers: { ...CORS, 'content-type': 'application/json', 'cache-control': 'no-store' } });
 }
 
 /** One turn of the conversation with Gemini, translated to and from the
     conversation's own shape (src/lib/gemini.js), giving up before Netlify's
     ten-second limit. */
-async function askGemini(key, messages, email) {
+async function askGemini(key, messages, email, ms = 9000, isStep = false) {
   const wanted = String(process.env.GEMINI_MODEL || '').trim();
   const model = /^gemini-[a-z0-9.-]+$/.test(wanted) ? wanted : GEMINI_MODEL;
   // Netlify stops a free-plan function after 10 seconds and sends the browser
-  // a page of HTML. Giving up just before that sends a reason instead.
+  // a page of HTML. Giving up just before that sends a reason instead. The
+  // limit holds until the answer has been read, not only until it starts.
   const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), 9000);
-  let upstream;
+  const timer = setTimeout(() => stop.abort(), ms);
+  let upstream, data;
   try {
     // The key goes in a header, not the address, so it never appears in a log of URLs.
     upstream = await fetch(geminiUrl(model), {
@@ -212,17 +264,17 @@ async function askGemini(key, messages, email) {
       body: JSON.stringify(geminiRequest(messages, model, { email })),
       signal: stop.signal
     });
+    data = upstream.ok ? await upstream.json().catch(() => (stop.signal.aborted ? Promise.reject(new Error('timed out')) : null)) : null;
   } catch {
-    clearTimeout(timer);
     return stop.signal.aborted
       ? json(504, { error: 'The assistant took too long to answer.' })
       : json(502, { error: 'The assistant could not be reached. Try again.' });
+  } finally {
+    clearTimeout(timer);
   }
-  clearTimeout(timer);
   if (!upstream.ok) return failed(upstream.status);
-  const data = await upstream.json().catch(() => null);
   const reply = fromGemini(data);
-  if (reply.stop_reason === 'error') return failed(502);
+  if (reply.stop_reason === 'error' || unusable(reply, isStep)) return failed(502);
   return json(200, reply);
 }
 
@@ -240,9 +292,9 @@ const groqModel = () => {
  * on Groq's free plan that is every question (its cap is 8,000 tokens and a
  * question is more), so it is reported as unavailable, not busy.
  */
-async function groqCall(key, body) {
+async function groqCall(key, body, ms = 9000) {
   const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), 9000);
+  const timer = setTimeout(() => stop.abort(), ms);
   const started = Date.now();
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -260,10 +312,14 @@ async function groqCall(key, body) {
           ? json(504, { error: 'The assistant took too long to answer.' })
           : json(502, { error: 'The assistant could not be reached. Try again.' }) };
       }
-      if (upstream.ok) return { data: await upstream.json().catch(() => null) };
+      if (upstream.ok) {
+        const data = await upstream.json().catch(() => null);
+        if (stop.signal.aborted) return { error: json(504, { error: 'The assistant took too long to answer.' }) };
+        return { data };
+      }
       const info = await upstream.json().catch(() => null);
       const code = String(info?.error?.code || ''), message = String(info?.error?.message || '');
-      if (upstream.status === 400 && code === 'tool_use_failed' && attempt === 0 && Date.now() - started < 4500) continue;
+      if (upstream.status === 400 && code === 'tool_use_failed' && attempt === 0 && Date.now() - started < ms / 2) continue;
       if (upstream.status === 413 || /request too large|reduce your message size/i.test(message)) {
         return { error: json(503, { error: 'The assistant cannot answer on this site right now.' }) };
       }
@@ -276,11 +332,11 @@ async function groqCall(key, body) {
 }
 
 /** One turn of the conversation with Groq, translated both ways by lib/groq.js. */
-async function askGroq(key, messages, email) {
-  const { data, error } = await groqCall(key, groqRequest(messages, groqModel(), { email }));
+async function askGroq(key, messages, email, ms = 9000, isStep = false) {
+  const { data, error } = await groqCall(key, groqRequest(messages, groqModel(), { email }), ms);
   if (error) return error;
   const reply = fromGroq(data);
-  if (reply.stop_reason === 'error') return failed(502);
+  if (reply.stop_reason === 'error' || unusable(reply, isStep)) return failed(502);
   return json(200, reply);
 }
 
@@ -293,12 +349,12 @@ const outlineReply = (raw) => {
 };
 
 /** An outline for one assignment from Gemini, cut to size and checked (src/lib/outline.js). */
-async function outlineGemini(key, assignment) {
+async function outlineGemini(key, assignment, ms = 9000) {
   const wanted = String(process.env.GEMINI_MODEL || '').trim();
   const model = /^gemini-[a-z0-9.-]+$/.test(wanted) ? wanted : GEMINI_MODEL;
   const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), 9000);
-  let upstream;
+  const timer = setTimeout(() => stop.abort(), ms);
+  let upstream, data;
   try {
     upstream = await fetch(geminiUrl(model), {
       method: 'POST',
@@ -315,13 +371,13 @@ async function outlineGemini(key, assignment) {
       }),
       signal: stop.signal
     });
+    data = upstream.ok ? await upstream.json().catch(() => (stop.signal.aborted ? Promise.reject(new Error('timed out')) : null)) : null;
   } catch {
-    clearTimeout(timer);
     return stop.signal.aborted ? json(504, { error: 'The assistant took too long to answer.' }) : json(502, { error: 'The assistant could not be reached. Try again.' });
+  } finally {
+    clearTimeout(timer);
   }
-  clearTimeout(timer);
   if (!upstream.ok) return failed(upstream.status);
-  const data = await upstream.json().catch(() => null);
   const text = (data?.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
   let parsed = null;
   try { parsed = JSON.parse(text); } catch { /* not JSON: refused below */ }
@@ -330,7 +386,7 @@ async function outlineGemini(key, assignment) {
 
 /** An outline for one assignment from Groq, cut to size and checked (src/lib/outline.js).
     The model is made to answer with the outline tool, and only that. */
-async function outlineGroq(key, assignment) {
+async function outlineGroq(key, assignment, ms = 9000) {
   const { data, error } = await groqCall(key, {
     model: groqModel(),
     messages: [
@@ -343,19 +399,19 @@ async function outlineGroq(key, assignment) {
     temperature: 0.2,
     max_completion_tokens: 1500,
     ...reasoningFor(groqModel())
-  });
+  }, ms);
   if (error) return error;
   const call = fromGroq(data).content.find((b) => b.type === 'tool_use' && b.name === OUTLINE_TOOL.name);
   return outlineReply(call?.input);
 }
 
 /** An outline for one assignment from Claude, cut to size and checked (src/lib/outline.js). */
-async function outlineClaude(key, assignment) {
+async function outlineClaude(key, assignment, ms = 9000) {
   // This model does not take a forced tool choice, so it is told to answer
   // with the tool and anything else comes back as no outline (refunded).
   const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), 9000);
-  let upstream;
+  const timer = setTimeout(() => stop.abort(), ms);
+  let upstream, data;
   try {
     upstream = await fetch(API_URL, {
       method: 'POST',
@@ -371,13 +427,13 @@ async function outlineClaude(key, assignment) {
       }),
       signal: stop.signal
     });
+    data = upstream.ok ? await upstream.json().catch(() => (stop.signal.aborted ? Promise.reject(new Error('timed out')) : null)) : null;
   } catch {
-    clearTimeout(timer);
     return stop.signal.aborted ? json(504, { error: 'The assistant took too long to answer.' }) : json(502, { error: 'The assistant could not be reached. Try again.' });
+  } finally {
+    clearTimeout(timer);
   }
-  clearTimeout(timer);
   if (!upstream.ok) return failed(upstream.status);
-  const data = await upstream.json().catch(() => null);
   const call = (data?.content || []).find((b) => b.type === 'tool_use' && b.name === OUTLINE_TOOL.name);
   return outlineReply(call?.input);
 }

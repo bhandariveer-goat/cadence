@@ -15,12 +15,20 @@ let KEY = KEYS.real;
 export function useBucket(name) {
   KEY = KEYS[name] || KEYS.real;
 }
-// Which saved plan is in use.
+// Which saved plan is in use, and the storage key it is kept under.
 export const currentBucket = () => (KEY === KEYS.demo ? 'demo' : 'real');
+export const stateKey = () => KEY;
+
+// The shape of a saved plan, as a number. A plan carries the number of the
+// version that saved it; one saved by a newer Cadence (a higher number) is
+// not adopted or written over by an older one (panel/core.js settle), which
+// would read its new shape the old way and push that back to every device.
+export const STATE_SCHEMA = 1;
 
 // A new plan. Every field the app reads is here, so a saved plan missing some
 // (from an older version) is filled in from this when it is loaded.
 export const DEFAULT_STATE = {
+  schema: STATE_SCHEMA,
   profile: {
     name: '',
     onboarded: false
@@ -123,6 +131,10 @@ export const DEFAULT_STATE = {
 
   // Calendar events that block time: imported .ics, or added by hand.
   busy: [],                     // {id, title, start ISO, end ISO, source}
+  // The repeating events of imported calendar files, as their rules
+  // (lib/calendar.js readICS series), so their later times keep being added
+  // to busy as the weeks pass (lib/replanner.js refreshImported).
+  icsSeries: [],
 
   tasks: {},                    // id -> task
   plan: null,                   // {generatedAt, sessions:[], unplaced:[]}
@@ -145,6 +157,29 @@ function deepMerge(base, patch) {
   return out;
 }
 
+const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * A saved plan (from storage or from the account) filled out with defaults,
+ * its sections checked, and brought up to date. A section of the wrong kind
+ * (settings: null, tasks as a list, a profile that is a string) is put back to
+ * its default, rather than stopping every page and the extension from
+ * starting: one broken section used to make the plan impossible to open.
+ */
+export function normalize(raw) {
+  // Laid over a copy of the defaults: merged over DEFAULT_STATE itself, a
+  // section the saved plan lacked would be DEFAULT_STATE's own object, and the
+  // first change to it would change the defaults for every plan after it,
+  // email events and all (they would then reach the account through portable()).
+  const state = raw && plainObject(raw) ? deepMerge(structuredClone(DEFAULT_STATE), raw) : structuredClone(DEFAULT_STATE);
+  for (const [k, v] of Object.entries(DEFAULT_STATE)) {
+    if (plainObject(v) && !plainObject(state[k])) state[k] = structuredClone(v);
+    else if (Array.isArray(v) && !Array.isArray(state[k])) state[k] = structuredClone(v);
+  }
+  if (state.plan != null && (!plainObject(state.plan) || !Array.isArray(state.plan.sessions))) state.plan = null;
+  return migrate(state);
+}
+
 /** Loads the saved plan (from the extension's storage, or the browser's on
     the website), filled out with defaults and brought up to date. */
 export async function loadState() {
@@ -154,7 +189,20 @@ export async function loadState() {
   } else {
     try { raw = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { raw = null; }
   }
-  return migrate(raw ? deepMerge(DEFAULT_STATE, raw) : structuredClone(DEFAULT_STATE));
+  return normalize(raw);
+}
+
+/**
+ * Runs `fn` holding the named lock, shared by every Cadence page in this
+ * browser: each website tab, or each extension page with the extension's
+ * worker. Two of them changing the saved plan at the same moment each read
+ * it, changed their copy and wrote it back, and the second write took away
+ * the first one's change. Where the browser has no Web Locks it runs at once,
+ * as before. `fn` must not ask for the same lock again: it would wait for ever.
+ */
+export function withLock(name, fn) {
+  const locks = globalThis.navigator?.locks;
+  return locks?.request ? locks.request(name, fn) : fn();
 }
 
 const DEMO_COMMITMENTS = new Set(['piano', 'robotics', 'xc', 'essays', 'foodbank']);
@@ -197,10 +245,10 @@ function migrate(state) {
   if (state.sources?.google) { delete state.sources.google.accessToken; delete state.sources.google.expiresAt; delete state.sources.google.scopes; }
   // Practices used to be "activities"; they are commitments now.
   if (state.activities?.length && !state.commitments?.length) {
-    state.commitments = state.activities.map((a) => ({
+    state.commitments = state.activities.filter((a) => a && typeof a === 'object').map((a) => ({
       id: a.id, title: a.title, kind: /practice|lesson|music|piano|violin/i.test(a.title) ? 'practice' : /job|work/i.test(a.title) ? 'work' : 'sport',
-      color: '#10b981', why: '', schedule: { mode: 'fixed', days: a.days, start: a.start, end: a.end },
-      target: { sessions: a.days.length, minutes: 60 }, days: [], time: 'any', event: null,
+      color: '#10b981', why: '', schedule: { mode: 'fixed', days: Array.isArray(a.days) ? a.days : [], start: a.start, end: a.end },
+      target: { sessions: Array.isArray(a.days) ? a.days.length : 0, minutes: 60 }, days: [], time: 'any', event: null,
       org: '', role: '', grades: [], timing: 'school', clubId: null, share: true,
       createdAt: new Date().toISOString(), archived: false
     }));
@@ -241,11 +289,14 @@ export async function saveState(state) {
   return state;
 }
 
-/** Read-modify-write. `fn` may mutate the state or return a new one. */
+/** Read-modify-write, one page at a time (withLock). `fn` may mutate the
+    state or return a new one; it must not call update() itself. */
 export async function update(fn) {
-  const state = await loadState();
-  const next = (await fn(state)) || state;
-  return saveState(next);
+  return withLock('cadence-state', async () => {
+    const state = await loadState();
+    const next = (await fn(state)) || state;
+    return saveState(next);
+  });
 }
 
 /** Removes the saved plan and returns a new one. */

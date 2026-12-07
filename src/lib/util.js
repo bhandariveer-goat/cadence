@@ -36,6 +36,22 @@ export function atTime(day, hhmm) {
   return x;
 }
 
+// "HH:MM" as minutes after midnight.
+const minutesOfDay = (hhmm) => { const [h, m] = String(hhmm).split(':').map(Number); return h * 60 + (m || 0); };
+
+/**
+ * A stretch of clock time on a date ("22:00" to "01:00") as two moments. An
+ * end at or before the start is on the next date, worked out on that date:
+ * on the night clocks spring forward, 2:30am does not exist and becomes
+ * 3:30am, and moving a 3:30am a day later would end the next night an hour
+ * late too.
+ */
+export function spanOn(day, start, end) {
+  const s = atTime(day, start);
+  const e = minutesOfDay(end) > minutesOfDay(start) ? atTime(day, end) : atTime(addDays(startOfDay(day), 1), end);
+  return [s, e];
+}
+
 /** Minutes as "45m", "2h" or "1h 30m". */
 export function fmtMinutes(min) {
   const m = Math.round(min);
@@ -94,6 +110,30 @@ export function fmtDue(due) {
 
 // `v`, kept between `lo` and `hi`.
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/**
+ * A request with a time limit that covers reading its answer too. Resolves
+ * to { res, data }, data being the answer as JSON or null when it is not
+ * JSON. When the time runs out it throws an Error with `timedOut` set. A
+ * request with no limit could wait for ever on a connection that stalled
+ * (a laptop closed, the Wi-Fi changed), and whatever waited on it with it.
+ */
+export async function fetchJsonWithin(url, init = {}, ms = 20000) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), ms);
+  try {
+    const res = await fetch(url, { ...init, signal: stop.signal });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    return { res, data };
+  } catch (e) {
+    if (stop.signal.aborted) throw Object.assign(new Error('That took too long. Try again.'), { timedOut: true });
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** Overlap in ms between two [start,end) intervals. */
 export function overlap(aStart, aEnd, bStart, bEnd) {

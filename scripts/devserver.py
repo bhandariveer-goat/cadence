@@ -92,7 +92,8 @@ def mock_feed_kind(raw):
     if u.scheme != 'https' or not u.hostname or u.username or u.password or u.port:
         return None
     host, path = u.hostname.lower(), u.path
-    if '.' not in host or host == 'localhost' or re.fullmatch(r'[\d.]+', host):
+    if (host.endswith('.') or '.' not in host or host == 'localhost' or re.fullmatch(r'[\d.]+', host)
+            or host.endswith(('.localhost', '.local', '.internal'))):
         return None
     if re.fullmatch(r'/feeds/calendars/[A-Za-z0-9_.-]+\.ics', path):
         return 'Canvas'
@@ -115,7 +116,16 @@ class Handler(SimpleHTTPRequestHandler):
         # The same security headers the live site sends (netlify.toml), so a
         # page that breaks them breaks here first. Locally the Supabase stand-in
         # is this server, which 'self' already allows.
+        # The Canvas page script's test stands in for a Canvas page, whose own
+        # policy (not Cadence's) lets the panel frame show another site; that
+        # is what its test of a hijacked frame needs. Test pages only.
+        cross = self.path.split('?')[0] in ('/scripts/content_test.html', '/scripts/ext_panel_stub.html')
         for name, value in SITE_HEADERS:
+            if cross and name == 'X-Frame-Options':
+                continue
+            if cross and name == 'Content-Security-Policy':
+                value = (value.replace("frame-src 'self'", "frame-src 'self' http://localhost:* http://127.0.0.1:*")
+                         .replace("frame-ancestors 'self'", "frame-ancestors 'self' http://localhost:* http://127.0.0.1:*"))
             # In mock mode the browser also reports anything the policy blocks
             # to this server: GET /mock/csp-reports lists them.
             if MOCK and name == 'Content-Security-Policy':

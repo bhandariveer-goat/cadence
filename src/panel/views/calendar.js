@@ -100,7 +100,7 @@ function markers(k) {
   const all = dayAgenda(k).filter((it) => it.type === 'busy' && it.allDay);
   if (!due.length && !all.length) return '';
   return `<div class="cal-markers">
-    ${due.map((t) => `<button class="marker due" data-act="open-guide" data-id="${t.id}">Due: ${esc(t.title)}</button>`).join('')}
+    ${due.map((t) => `<button class="marker due" data-act="open-guide" data-id="${esc(t.id)}">Due: ${esc(t.title)}</button>`).join('')}
     ${all.map((it) => (it.source === 'mail' && it.id
     ? `<button class="marker" data-act="open-mail-event" data-id="${esc(it.id)}">From email: ${esc(it.title)}</button>`
     : `<span class="marker">${esc(it.title)}</span>`)).join('')}

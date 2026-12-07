@@ -62,33 +62,43 @@ const uniqueId = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toStri
 
 /** The conversation, kept in Anthropic's shape, as Gemini's "contents".
     Gemini's own turns are given back exactly as it sent them (with their
-    thought signatures); tool results are matched to their tool by name. */
+    thought signatures); tool results are matched to their tool by name.
+    A turn of Gemini's with nothing in it (it does answer that way, now and
+    then) is left out: Gemini refuses a conversation holding a turn with no
+    parts, which made every later message in that chat fail. The student's
+    turns on either side of it then go as one. */
 function toContents(messages) {
   const names = new Map();                       // tool_use id -> tool name
-  return messages.map((m) => {
+  const out = [];
+  for (const m of messages) {
+    let turn;
     if (m.role === 'assistant') {
       for (const b of m.content) if (b.type === 'tool_use') names.set(b.id, b.name);
       const own = m.content.find((b) => b.type === 'gemini');
-      if (own) return { role: 'model', parts: own.parts };
       // A turn that did not come from Gemini, rebuilt from what it said and
       // did. It has no signatures to give back.
-      return {
-        role: 'model',
-        parts: m.content.flatMap((b) => (b.type === 'text' && b.text ? [{ text: b.text }]
-          : b.type === 'tool_use' ? [{ functionCall: { name: b.name, args: b.input || {} } }] : []))
+      const parts = own?.parts?.length ? own.parts : m.content.flatMap((b) => (b.type === 'text' && b.text ? [{ text: b.text }]
+        : b.type === 'tool_use' ? [{ functionCall: { name: b.name, args: b.input || {} } }] : []));
+      if (!parts.length) continue;
+      turn = { role: 'model', parts };
+    } else if (typeof m.content === 'string') {
+      turn = { role: 'user', parts: [{ text: m.content }] };
+    } else {
+      turn = {
+        role: 'user',
+        parts: m.content.map((b) => {
+          if (b.type === 'text') return { text: b.text };
+          const name = names.get(b.tool_use_id) || 'unknown';
+          const response = b.is_error ? { error: b.content } : { result: parsed(b.content) };
+          return { functionResponse: { ...(b.tool_use_id.startsWith(LOCAL) ? {} : { id: b.tool_use_id }), name, response } };
+        })
       };
     }
-    if (typeof m.content === 'string') return { role: 'user', parts: [{ text: m.content }] };
-    return {
-      role: 'user',
-      parts: m.content.map((b) => {
-        if (b.type === 'text') return { text: b.text };
-        const name = names.get(b.tool_use_id) || 'unknown';
-        const response = b.is_error ? { error: b.content } : { result: parsed(b.content) };
-        return { functionResponse: { ...(b.tool_use_id.startsWith(LOCAL) ? {} : { id: b.tool_use_id }), name, response } };
-      })
-    };
-  });
+    const prev = out[out.length - 1];
+    if (prev && prev.role === turn.role) prev.parts = [...prev.parts, ...turn.parts];
+    else out.push(turn);
+  }
+  return out;
 }
 
 /** JSON if it is JSON, else the text as it is. */

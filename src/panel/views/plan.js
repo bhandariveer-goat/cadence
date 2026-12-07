@@ -21,7 +21,7 @@ import {
 import { ART } from './parts.js';
 import { stepSchedule, ensureGuide } from './guide.js';
 import { clockOf, dayWord } from '../../lib/agentops.js';
-import { atRisk } from '../../lib/scheduler.js';
+import { atRisk, settleBlock } from '../../lib/scheduler.js';
 
 /** The School tab: how much work is open, and every assignment in groups. */
 export function viewPlan() {
@@ -85,14 +85,14 @@ function taskRow(t) {
   const isDone = t.status === 'done';
   const open = app.openTask === t.id && !isDone;
   return `<div class="task ${open ? 'open' : ''} ${isDone ? 'done' : ''}">
-    <div class="item tap" data-act="toggle-task" data-id="${t.id}" role="button" tabindex="0" aria-expanded="${open}">
+    <div class="item tap" data-act="toggle-task" data-id="${esc(t.id)}" role="button" tabindex="0" aria-expanded="${open}">
       ${dueTab(t)}
       <div class="grow">
         <div class="t">${esc(t.title)}${t.pinned ? ` <span class="first-tag">Doing this first</span>` : ''}</div>
         <div class="m">${esc(t.courseName || 'Personal')} · ${esc(dueLabel(t.due))}${isDone ? '' : ` · about ${fmtMinutes(t.estimateMin || 0)}`}</div>
       </div>
       <span class="chev">${svg(open ? I.down : I.right, 16)}</span>
-      <button class="check ${isDone ? 'on' : ''}" data-act="${isDone ? 'reopen' : 'complete'}" data-id="${t.id}" aria-label="${isDone ? 'Mark not done' : 'Mark done'}">${svg(I.check)}</button>
+      <button class="check ${isDone ? 'on' : ''}" data-act="${isDone ? 'reopen' : 'complete'}" data-id="${esc(t.id)}" aria-label="${isDone ? 'Mark not done' : 'Mark done'}">${svg(I.check)}</button>
     </div>
     ${open ? breakdown(t) : ''}
   </div>`;
@@ -127,9 +127,9 @@ function breakdown(t) {
       <span class="bd-when">${st.done ? 'Done' : st.when ? `${esc(dayWord(dateKey(new Date(st.when.start))))} ${esc(clockOf(st.when.start))}` : ''}</span>
       <span class="bd-min">${fmtMinutes(st.minutes)}</span></li>`).join('')}</ol>
     <div class="bd-actions">
-      <button class="btn small soft" data-act="open-guide" data-id="${t.id}">Open materials and instructions</button>
-      <button class="btn small ghost" data-act="edit" data-id="${t.id}">Change the estimate</button>
-      <button class="btn small ghost" data-act="pin" data-id="${t.id}">${t.pinned ? 'Stop doing this first' : 'Do this first'}</button>
+      <button class="btn small soft" data-act="open-guide" data-id="${esc(t.id)}">Open materials and instructions</button>
+      <button class="btn small ghost" data-act="edit" data-id="${esc(t.id)}">Change the estimate</button>
+      <button class="btn small ghost" data-act="pin" data-id="${esc(t.id)}">${t.pinned ? 'Stop doing this first' : 'Do this first'}</button>
     </div>
   </div>`;
 }
@@ -157,7 +157,9 @@ async function startSession(id) {
     // and so would always seem to start when they did.
     if (!s.commitmentId) {
       const day = new Date(now); day.setHours(0, 0, 0, 0);
-      const first = freeSlots(day, addDays(day, 1), dayWindows(st), allBusy(st), st.settings)[0];
+      // Today's own first free time: not the end of last night's window, which
+      // can run past midnight into today.
+      const first = freeSlots(day, addDays(day, 1), dayWindows(st), allBusy(st), st.settings).find((x) => x.day === dateKey(day));
       observe(st, { type: 'start', school: isSchoolDay(st, now), planned: first ? fmtHM(first.start) : null }, now);
     }
     s.startedAt = now.toISOString();
@@ -185,7 +187,11 @@ async function stopSession(id) {
     // Stopped before the block was up: how long a block really lasts.
     if (worked < x.minutes) observe(st, { type: 'focus', planned: x.minutes, actual: worked });
     observe(st, { type: 'done', course: x.courseName || st.tasks[x.taskId]?.courseName });
-    Object.assign(x, { done: true, startedAt: null, minutes: Math.round(worked / 5) * 5 || 5, actualMin: worked });
+    // Kept where it really happened (from when it was started until now): a
+    // block started early used to stay at its planned time, done, with new
+    // work booked on top of it.
+    settleBlock(x);
+    Object.assign(x, { done: true, startedAt: null, minutes: Math.round(worked / 5) * 5 || 5, actualMin: worked, doneAt: new Date().toISOString() });
     const t = st.tasks[x.taskId];
     if (t) t.actualMin = (t.actualMin || 0) + worked;
   });
@@ -251,16 +257,19 @@ async function finishSession(id) {
     // they are, which the estimate learns from instead.
     if (feel === 'timer' && !finished) observe(st, { type: 'focus', planned: x.minutes, actual });
     observe(st, { type: 'done', course: x.courseName || st.tasks[x.taskId]?.courseName });
-    Object.assign(x, { done: true, startedAt: null, actualMin: actual, doneAt: new Date().toISOString() });
-    if (+new Date(x.start) > Date.now()) {
-      x.end = new Date().toISOString();
-      x.start = new Date(Date.now() - Math.min(actual, x.minutes) * MIN).toISOString();
-    }
+    // Moved to when it really happened: from when it was started, or, ticked
+    // off before its time, ending now.
+    x.actualMin = actual;
+    settleBlock(x);
+    Object.assign(x, { done: true, startedAt: null, doneAt: new Date().toISOString() });
     const t = st.tasks[x.taskId];
     if (!t) return;
     t.actualMin = (t.actualMin || 0) + actual;
-    if (finished) drift = finishTask(st, t, t.actualMin);
-    else {
+    if (finished) {
+      // Finished once only: an assignment already marked done from the list
+      // is not logged and learned from a second time.
+      if (t.status !== 'done') drift = finishTask(st, t, t.actualMin);
+    } else {
       const progress = st.plan.sessions.filter((y) => y.taskId === t.id && y.done).reduce((a, y) => a + y.minutes, 0);
       if (progress >= t.estimateMin) t.estimateBoost = (t.estimateBoost || 0) + Math.max(30, x.minutes);
     }
@@ -326,7 +335,18 @@ async function completeTask(taskId) {
   const actual = res.get('actual');
   const snap = structuredClone(app.S);
   if (app.view === 'guide') { app.view = app.stack.pop()?.view || 'plan'; }
-  await persist((st) => { finishTask(st, st.tasks[taskId], actual === 'skip' ? 0 : Number(actual)); });
+  await persist((st) => {
+    // A block of it still running is finished with it, at the time it ran:
+    // left running, it stayed on Today as the block under way, and marking it
+    // done there finished the assignment a second time.
+    for (const s of st.plan?.sessions || []) {
+      if (s.taskId !== taskId || s.done || !s.startedAt) continue;
+      const worked = minutesSince(s.startedAt);
+      settleBlock(s);
+      Object.assign(s, { done: true, startedAt: null, minutes: Math.round(worked / 5) * 5 || 5, actualMin: worked, doneAt: new Date().toISOString() });
+    }
+    finishTask(st, st.tasks[taskId], actual === 'skip' ? 0 : Number(actual));
+  });
   toast(doneLine(app.S.tasks?.[taskId]?.title), undoTo(snap));
 }
 
@@ -435,7 +455,7 @@ export function side(mode = 'school') {
     const open = Object.values(app.S.tasks).filter((t) => plannable(t));
     const soon = rankedTasks().filter((t) => plannable(t)).slice(0, 5);
     return `<div class="section-head"><h2>Start these first</h2></div>
-      <div class="card flush">${soon.map((t) => `<div class="item tap k-work" data-act="toggle-task" data-id="${t.id}" role="button" tabindex="0">
+      <div class="card flush">${soon.map((t) => `<div class="item tap k-work" data-act="toggle-task" data-id="${esc(t.id)}" role="button" tabindex="0">
         <div class="bar"></div><div class="grow"><div class="t">${esc(t.title)}</div>
         <div class="m">${esc(dueLabel(t.due))} · about ${fmtMinutes(t.estimateMin || 0)}</div></div></div>`).join('')
         || '<div class="item"><div class="grow small muted">Nothing open.</div></div>'}</div>

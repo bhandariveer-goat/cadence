@@ -35,7 +35,8 @@ begin
   delete from usage_events where day < current_date - 400;
 
   if p_event <> 'active' and exists (select 1 from usage_events u where u.install_id = p_id and u.event = p_event) then return; end if;
-  if (select count(*) from usage_events u where u.day = current_date) >= 50000 then return; end if;
+  if (select reltuples from pg_class where oid = 'public.usage_events'::regclass) >= 500000 then return; end if;
+  if (select count(*) from usage_events u where u.day = current_date) >= 20000 then return; end if;
 
   insert into usage_events (install_id, day, event) values (p_id, current_date, p_event) on conflict do nothing;
 end $$;

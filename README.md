@@ -557,6 +557,20 @@ automatically. The Activities picture beside "Nobody else keeps track of
 your activities" uses the same sample activities, partway through a week,
 and is labelled as such.
 
+## Code coverage
+
+```bash
+python3 scripts/coverage.py
+```
+
+Runs the browser test pages in headless Chrome, uses Chrome's own
+profiler to see which lines of JavaScript ran, and writes the result to
+[COVERAGE.md](COVERAGE.md). A line counts if it holds code, and it is covered
+if any part of it ran. Files no test loads are counted as 0%. It needs Chrome
+and Python, not Node. `--check` runs the tests without rewriting the file,
+and `scripts/pre-commit` runs that check before every commit. What the tests
+cover, and the bugs they found, are in [TESTING.md](TESTING.md).
+
 ## Before launch
 
 ```bash

@@ -4,7 +4,7 @@
 import { app, persist, render, refreshSources, pushGoogleBlocks, back, insideCanvas, undoTo, refreshMail, watchMail } from '../core.js';
 import { nanoState, startNanoDownload, blankMail } from '../../lib/mailEvents.js';
 import { pushedItems } from '../../lib/replanner.js';
-import { SOURCE_META, LINK_FEEDS, canvasFeed, google, looksLikeGoogleIcs } from '../../lib/sources/sources.js';
+import { SOURCE_META, LINK_FEEDS, canvasFeed, google, looksLikeGoogleIcs, withPushLock, removePushed, movePush } from '../../lib/sources/sources.js';
 import * as gmail from '../../lib/sources/gmail.js';
 import { CONFIG } from '../../config.js';
 import { fmtMinutes } from '../../lib/util.js';
@@ -204,7 +204,7 @@ function pushCard(g) {
       ${items.length ? `<div class="card flush m0">
           ${items.map((i) => `<div class="item"><span class="dot k-work"></span>
             <div class="grow"><div class="t">${esc(i.title)}</div><div class="m">${i.kind === 'commitment' ? 'Activity' : 'Assignment'}</div></div>
-            <button class="btn small ghost" data-act="push-item-off" data-id="${i.id}" data-kind="${i.kind}">Stop</button></div>`).join('')}
+            <button class="btn small ghost" data-act="push-item-off" data-id="${esc(i.id)}" data-kind="${i.kind}">Stop</button></div>`).join('')}
         </div>`
         : `<div class="card soft small m0">Nothing opted in yet. Open an activity or an assignment and turn on <b>Add to Google Calendar</b>.</div>`}
 
@@ -237,9 +237,9 @@ function sourceCard({ id, icon, color, cfg, title, sub, primary, action, data = 
     ${cfg.error ? `<div class="card warm small mt3">${esc(cfg.error)}</div>` : ''}
     <div class="row mt3 gap2">
       <button class="btn small ${cfg.enabled ? 'soft' : 'primary'}" data-act="${action}"${data ? ` data-id="${esc(data)}"` : ''}>${esc(primary)}</button>
-      ${cfg.enabled ? `<button class="btn small ghost" data-act="source-refresh" data-id="${id}">Refresh</button>
+      ${cfg.enabled ? `<button class="btn small ghost" data-act="source-refresh" data-id="${esc(id)}">Refresh</button>
         <span class="grow"></span>
-        <button class="btn small ghost danger" data-act="source-disconnect" data-id="${id}">Disconnect</button>` : ''}
+        <button class="btn small ghost danger" data-act="source-disconnect" data-id="${esc(id)}">Disconnect</button>` : ''}
     </div>
   </div>`;
 }
@@ -495,36 +495,39 @@ async function enablePush() {
   }
 }
 
+// An error's message as the end of a sentence, without its own full stop.
+const reason = (e) => String(e?.message || e).replace(/[.\s]+$/, '');
+
 /** Turns adding blocks off, and asks whether the blocks already added should
-    stay on the calendar or be removed. */
+    stay on the calendar or be removed. When they could not all be removed,
+    adding stays on and the student is told why, so they can try again rather
+    than be left with events Cadence no longer looks after. */
 async function disablePush() {
   const res = await sheet(`<h2>Stop adding blocks?</h2>
     <p class="lead">Cadence will stop writing to Google Calendar. Blocks it already added can stay or go.</p>
     <div class="actions"><button class="btn soft" name="op" value="keep">Leave the blocks</button>
       <button class="btn danger-solid" name="op" value="remove">Remove the blocks</button></div>`);
-  if (!res) return;
-  const g = app.S.sources.google;
-  if (res.get('op') === 'remove') await removeBlocks({ quiet: true });
-  await persist((st) => { st.sources.google.push = false; }, { recalc: false });
+  // Adding is still on, so the switch is drawn again to say so.
+  if (!res) return render();
+  try {
+    // In the push lock: a push still running finishes first, and none starts
+    // between removing the blocks and turning adding off.
+    if (res.get('op') === 'remove') {
+      await removePushed({ then: () => persist((st) => { st.sources.google.push = false; st.sources.google.pushed = {}; }, { recalc: false }) });
+    } else {
+      await withPushLock(() => persist((st) => { st.sources.google.push = false; }, { recalc: false }));
+    }
+  } catch (e) {
+    render();
+    return toast(`Couldn't remove Cadence's events: ${reason(e)}. Adding is still on, so you can try again.`);
+  }
   toast('Stopped');
 }
 
-/** Deletes every event Cadence added to the Google calendar it writes to.
-    Only events tagged as Cadence's are touched, never the student's own. */
-async function removeBlocks({ quiet = false } = {}) {
-  const g = app.S.sources.google;
-  try {
-    const token = await google.freshToken(g, { scopes: [google.SCOPES.read, google.SCOPES.write] });
-    const n = await google.removeAllBlocks(token, g.pushCalendarId || 'primary');
-    await persist((st) => { st.sources.google.pushed = {}; }, { recalc: false });
-    if (!quiet) toast(n ? `Removed ${n} Cadence event${n === 1 ? '' : 's'}` : 'Nothing of Cadence\u2019s was on the calendar');
-  } catch (e) {
-    if (!quiet) toast(e.message);
-  }
-}
-
 /** Chooses which Google calendar Cadence writes its blocks to. Only calendars
-    the student can edit are offered. */
+    the student can edit are offered. Cadence's events come off the calendar
+    it wrote to before (sources.js movePush); if they cannot, nothing changes
+    and the student is told why. */
 async function pickPushCalendar() {
   const g = app.S.sources.google;
   const writable = (g.calendars || []).filter((c) => c.canWrite !== false);
@@ -534,7 +537,12 @@ async function pickPushCalendar() {
       aria-pressed="${(g.pushCalendarId || 'primary') === c.id}">${esc(c.name)}${c.primary ? '<small>Your main calendar</small>' : ''}</button>`).join('')}</div>
     <div class="actions"><button class="btn ghost" value="cancel">Cancel</button></div>`);
   if (!res?.get('id')) return;
-  await persist((st) => { st.sources.google.pushCalendarId = String(res.get('id')); }, { recalc: false });
+  const id = String(res.get('id'));
+  try {
+    await movePush(id, { then: () => persist((st) => { st.sources.google.pushCalendarId = id; }, { recalc: false }) });
+  } catch (e) {
+    return toast(`Couldn't move Cadence's blocks: ${reason(e)}. They still go to the same calendar.`);
+  }
   pushGoogleBlocks();
 }
 
@@ -542,11 +550,19 @@ async function pickPushCalendar() {
 export const actions = {
   'google-push-now': () => pushGoogleBlocks(),
   'google-push-calendar': () => pickPushCalendar(),
+  // Deletes every event Cadence added to the Google calendar it writes to.
+  // Only events tagged as Cadence's are touched, never the student's own.
   'google-remove-blocks': async () => {
     const res = await sheet(`<h2>Remove Cadence's events from Google Calendar?</h2>
       <p class="lead">Every block Cadence added is deleted from that calendar. Events you made yourself are not touched. Cadence adds its blocks again the next time it syncs, if adding is still on.</p>
       <div class="actions"><button class="btn soft" value="cancel">Keep the events</button><button class="btn danger-solid" name="op" value="yes">Remove events</button></div>`);
-    if (res) removeBlocks();
+    if (!res) return;
+    try {
+      const n = await removePushed({ then: () => persist((st) => { st.sources.google.pushed = {}; }, { recalc: false }) });
+      toast(n ? `Removed ${n} Cadence event${n === 1 ? '' : 's'}` : 'Nothing of Cadence’s was on the calendar');
+    } catch (e) {
+      toast(`Couldn't remove Cadence's events: ${reason(e)}.`);
+    }
   },
   'push-item-off': (el) => persist((st) => {
     const { id, kind } = el.dataset;

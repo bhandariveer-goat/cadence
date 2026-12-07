@@ -30,10 +30,13 @@ const num = (s) => {
 /** Parse a time-of-day phrase; returns "HH:MM" or null. */
 function parseClock(text) {
   const m = text.match(/\b(?:at|by|before)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
-  if (m) {
-    let h = Number(m[1]);
-    const mi = m[2] ? Number(m[2]) : 0;
-    const ap = (m[3] || '').toLowerCase();
+  // A time that cannot be on a clock ("at 25", "at 7:75", "13pm") is not
+  // read as one: it used to roll the due date over into the next day.
+  const said = m ? Number(m[1]) : NaN;
+  const mi = m?.[2] ? Number(m[2]) : 0;
+  const ap = (m?.[3] || '').toLowerCase();
+  if (m && mi <= 59 && (ap ? said >= 1 && said <= 12 : said <= 23)) {
+    let h = said;
     if (ap.startsWith('p') && h < 12) h += 12;
     if (ap.startsWith('a') && h === 12) h = 0;
     if (!ap && h <= 7) h += 12;             // "by 3" on a school night means 3pm
@@ -43,6 +46,13 @@ function parseClock(text) {
   if (/\bnoon\b/i.test(text)) return '12:00';
   if (/\bend of (?:the )?day\b/i.test(text)) return '23:59';
   return null;
+}
+
+/** That day, or null when there is no such day (February 30, month 13). */
+function realDate(y, month, day) {
+  if (month < 0 || month > 11 || day < 1 || day > 31) return null;
+  const d = new Date(y, month, day);
+  return d.getMonth() === month && d.getDate() === day ? d : null;
 }
 
 /**
@@ -68,17 +78,19 @@ export function parseDate(text, now = new Date()) {
     if (m[1] === 'next' && delta < 7) delta += 7;
     return { date: at(addDays(now, delta)), matched: m[0].trim() };
   }
-  if ((m = t.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b/))) {
-    const mi = MONTHS.findIndex((x) => x.startsWith(m[1]));
-    const d = new Date(now.getFullYear(), mi, Number(m[2]));
-    if (d < startOfDay(now)) d.setFullYear(d.getFullYear() + 1);
-    return { date: at(d), matched: m[0] };
+  // A month's name or its usual short form, and nothing that only starts like
+  // one: "novel 2" and "decide 3" are not November 2 and December 3.
+  if ((m = t.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b/))) {
+    const mi = MONTHS.findIndex((x) => x.startsWith(m[1].slice(0, 3)));
+    let d = realDate(now.getFullYear(), mi, Number(m[2]));
+    if (d && d < startOfDay(now)) d = realDate(now.getFullYear() + 1, mi, Number(m[2]));
+    if (d) return { date: at(d), matched: m[0] };
   }
   if ((m = t.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/))) {
     const y = m[3] ? (m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3])) : now.getFullYear();
-    const d = new Date(y, Number(m[1]) - 1, Number(m[2]));
-    if (!m[3] && d < startOfDay(now)) d.setFullYear(d.getFullYear() + 1);
-    return { date: at(d), matched: m[0] };
+    let d = realDate(y, Number(m[1]) - 1, Number(m[2]));
+    if (d && !m[3] && d < startOfDay(now)) d = realDate(y + 1, Number(m[1]) - 1, Number(m[2]));
+    if (d) return { date: at(d), matched: m[0] };
   }
   if ((m = t.match(/\bend of (?:the )?week\b/))) {
     const delta = (5 - now.getDay() + 7) % 7 || 7;
@@ -143,7 +155,7 @@ export function parseAssignmentText(raw, { courses = [], now = new Date() } = {}
   // --- explicit effort ----------------------------------------------------
   let estimateMin = null;
   const hm = rest.match(
-    /\b(?:should\s+)?(?:takes?|taking\s+)?\s*(?:about|around|roughly|approximately)?\s*(\d{1,2}(?:\.\d)?|one|two|three|four|five|half|an?)\s*(?:and a half\s*)?(hours?|hrs?|minutes?|mins?)\b/i);
+    /\b(?:should\s+)?(?:takes?|taking\s+)?\s*(?:about|around|roughly|approximately)?\s*(\d{1,3}(?:\.\d)?|one|two|three|four|five|half|an?)\s*(?:and a half\s*)?(hours?|hrs?|minutes?|mins?)\b(?:\s+and a half\b)?/i);
   if (hm) {
     const n = num(hm[1]) ?? 1;
     const half = /and a half/i.test(hm[0]) ? 0.5 : 0;

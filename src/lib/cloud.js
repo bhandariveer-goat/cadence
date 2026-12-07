@@ -16,9 +16,20 @@
 // Raw fetch against Supabase's documented REST endpoints rather than their
 // SDK: this project has no build step, and an extension can't load remote code.
 
-import { DEFAULT_STATE } from './store.js';
+import { DEFAULT_STATE, withLock } from './store.js';
 
 const OFFLINE = 'Could not reach your account. Check your connection.';
+// How long one request to the account may take. A request that never
+// answered held up every save after it, on every open page.
+const REQUEST_MS = 15000;
+
+/** fetch, given up after REQUEST_MS (the answer's body is read by the caller
+    within the same time, through the same signal). */
+function timed(url, init = {}) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), REQUEST_MS);
+  return { request: fetch(url, { ...init, signal: stop.signal }), done: () => clearTimeout(timer) };
+}
 
 // What Supabase's sign-in service says when it refuses, in words for the
 // person at the screen. Keyed by its error_code; anything not listed is shown
@@ -39,6 +50,22 @@ const AUTH_ERRORS = {
   reauthentication_not_valid: 'That code is wrong or has run out. Check it, or send a new one.',
   reauthentication_needed: 'To change your password, Cadence has to email you a code first.'
 };
+/**
+ * A database error in plain words. The sentences schema.sql raises on purpose
+ * ("That invite code is invalid...", code P0001) are written for the student
+ * and shown as they are; anything else (a constraint's name, a table, a
+ * Postgres message) is not, and gets a plain sentence instead, the original
+ * kept on the error as `detail`.
+ */
+function restMessage(data, status) {
+  if (data?.code === 'P0001' && data.message) return String(data.message);
+  if (status === 401) return 'Your session ended. Sign in again.';
+  if (status === 429) return AUTH_ERRORS.over_request_rate_limit;
+  if (status >= 500) return 'Could not reach your account just now. Try again in a moment.';
+  if (['23514', '22001', '54000'].includes(data?.code)) return 'That is larger than Cadence can save. Shorten it and try again.';
+  return `Sync failed (${status})`;
+}
+
 // A sign-in error in plain words: ours for the codes we know, else what the server said.
 const authMessage = (data, status) => AUTH_ERRORS[data.error_code]
   || (status === 429 ? AUTH_ERRORS.over_request_rate_limit : '')
@@ -68,8 +95,10 @@ export class PlanChanged extends Error {
 
 /** The connection to the account (Supabase): signing in with a password or an
     emailed code, setting the password, keeping the session fresh, and reading
-    and writing the saved plan. `onSession` is told whenever the session changes, so it can be kept. */
-export function createCloud({ url, anonKey, session = null, onSession = () => {} }) {
+    and writing the saved plan. `onSession` is told whenever the session changes, so it can be kept.
+    `stored` reads the session as saved for every page now (another open page
+    may have renewed it since this one loaded). */
+export function createCloud({ url, anonKey, session = null, onSession = () => {}, stored = null }) {
   const base = String(url || '').replace(/\/+$/, '');
   let current = session;
 
@@ -81,14 +110,18 @@ export function createCloud({ url, anonKey, session = null, onSession = () => {}
 
   /** A call to the sign-in service, with errors in plain words and a clear one when offline. */
   async function authCall(path, body, { method = 'POST', auth = false } = {}) {
-    let res;
-    try { res = await fetch(`${base}/auth/v1/${path}`, { method, headers: headers(auth), body: body == null ? undefined : JSON.stringify(body) }); }
-    catch { throw Object.assign(new Error(OFFLINE), { offline: true }); }
-    const data = await res.json().catch(() => ({}));
+    const call = timed(`${base}/auth/v1/${path}`, { method, headers: headers(auth), body: body == null ? undefined : JSON.stringify(body) });
+    let res, data;
+    try {
+      res = await call.request;
+      data = await res.json().catch(() => ({}));
+    } catch { throw Object.assign(new Error(OFFLINE), { offline: true }); } finally { call.done(); }
     if (!res.ok) throw Object.assign(new Error(authMessage(data, res.status)), { status: res.status, code: data.error_code || '' });
     return data;
   }
 
+  // The saving of the last session passed to onSession, when it returns one.
+  let lastSave = null;
   /** Keeps a new session (and passes it to onSession). */
   function keep(data) {
     current = {
@@ -97,21 +130,42 @@ export function createCloud({ url, anonKey, session = null, onSession = () => {}
       expires_at: Date.now() + (data.expires_in || 3600) * 1000,
       user: data.user ? { id: data.user.id, email: data.user.email } : current?.user
     };
-    onSession(current);
+    lastSave = onSession(current);
     return current;
   }
 
   /** A token that is good for at least another minute, refreshing if needed. */
   let refreshing = null;
+  // The session as saved for every page, when it is a different, newer one.
+  const newerStored = async () => {
+    const s = await (stored ? stored().catch(() => null) : null);
+    return s?.refresh_token && s.refresh_token !== current?.refresh_token ? s : null;
+  };
   /** Makes sure the session is good for at least another minute, renewing it if not. */
   async function fresh() {
     if (!current) throw new Error('Sign in first');
     if (Date.now() > (current.expires_at || 0) - 60000) {
-      // One refresh at a time: a refresh token can be used once, so two calls
-      // racing to use it would sign the second one out.
-      refreshing ||= authCall('token?grant_type=refresh_token', { refresh_token: current.refresh_token })
-        .then(keep)
-        .finally(() => { refreshing = null; });
+      // One refresh at a time, across every open page: a refresh token can
+      // be used once, so two pages renewing with the same one signed every
+      // page out (Supabase takes the reuse as a stolen token). Whoever goes
+      // second finds the session the first one saved and uses that.
+      refreshing ||= withLock('cadence-auth', async () => {
+        const newer = await newerStored();
+        if (newer) current = newer;
+        if (Date.now() <= (current.expires_at || 0) - 60000) return current;
+        try {
+          const renewed = keep(await authCall('token?grant_type=refresh_token', { refresh_token: current.refresh_token }));
+          // Saved for the other pages before the lock is let go, or the next
+          // page in line would read the old one and use it again.
+          await Promise.resolve(lastSave).catch(() => {});
+          return renewed;
+        } catch (e) {
+          // Refused because another page renewed it in the meantime: use theirs.
+          const theirs = e.status >= 400 && e.status < 500 ? await newerStored() : null;
+          if (theirs) { current = theirs; return current; }
+          throw e;
+        }
+      }).finally(() => { refreshing = null; });
       try {
         await refreshing;
       } catch (e) {
@@ -133,18 +187,19 @@ export function createCloud({ url, anonKey, session = null, onSession = () => {}
   /** A database call as the signed-in student. */
   async function rest(path, { method = 'GET', body, prefer } = {}) {
     await fresh();
-    let res;
+    const call = timed(`${base}/rest/v1/${path}`, {
+      method,
+      headers: { ...headers(), ...(prefer ? { prefer } : {}) },
+      body: body == null ? undefined : JSON.stringify(body)
+    });
+    let res, text;
     try {
-      res = await fetch(`${base}/rest/v1/${path}`, {
-        method,
-        headers: { ...headers(), ...(prefer ? { prefer } : {}) },
-        body: body == null ? undefined : JSON.stringify(body)
-      });
-    } catch { throw Object.assign(new Error(OFFLINE), { offline: true }); }
-    const text = await res.text();
+      res = await call.request;
+      text = await res.text();
+    } catch { throw Object.assign(new Error(OFFLINE), { offline: true }); } finally { call.done(); }
     let data = null;
     try { data = text ? JSON.parse(text) : null; } catch { data = null; }
-    if (!res.ok) throw new Error(data?.message || `Sync failed (${res.status})`);
+    if (!res.ok) throw Object.assign(new Error(restMessage(data, res.status)), { status: res.status, code: data?.code || '', detail: data?.message || '' });
     return data;
   }
 
@@ -202,7 +257,7 @@ export function createCloud({ url, anonKey, session = null, onSession = () => {}
      * says nothing about whose it is, so the account is asked before the
      * session is kept; a token that Supabase does not vouch for is dropped.
      */
-    async adoptLink(link, { onlyFor = null } = {}) {
+    async adoptLink(link, { onlyFor = null, expectEmail } = {}) {
       let res;
       try { res = await fetch(`${base}/auth/v1/user`, { headers: { apikey: anonKey, authorization: `Bearer ${link.access_token}` } }); }
       catch { throw Object.assign(new Error(OFFLINE), { offline: true }); }
@@ -211,11 +266,23 @@ export function createCloud({ url, anonKey, session = null, onSession = () => {}
       // A link for one account must not quietly take over a browser that is
       // signed in to another: the plan on screen would be saved over theirs.
       if (onlyFor && user.id !== onlyFor) throw new Error('This browser is signed in to a different account. Sign out here first, then open the link again.');
+      // And a link this browser did not ask for (expectEmail: the address a
+      // code was sent to from here in the last hour, or '') is refused:
+      // anyone can make a link holding their own account's session, and
+      // opening it would sign this browser in to their account and save this
+      // device's plan into it.
+      if (expectEmail !== undefined && (!expectEmail || String(user.email || '').toLowerCase() !== String(expectEmail).toLowerCase())) {
+        throw new Error('This sign-in link was not asked for in this browser. To sign in here, type your email and use the code Cadence sends you.');
+      }
       return keep({ ...link, user });
     },
 
     /** The name partners and clubs see. */
     setName: (name) => rest('profiles', { method: 'POST', body: { id: current.user.id, name }, prefer: 'resolution=merge-duplicates' }),
+
+    /** Lets go of the session held here, telling no one: another page on
+        this device already signed it out. */
+    async forget() { current = null; },
 
     async signOut() {
       const token = current?.access_token;
@@ -332,9 +399,38 @@ export function portable(state) {
   return out;
 }
 
+/**
+ * A short fingerprint of a plan as the account would hold it, the same for
+ * the same content whatever order its keys come back in (the database keeps
+ * them in its own order). Used to recognise this device's own save whose
+ * answer was lost. Kept on the device only.
+ */
+export function planPrint(plan) {
+  const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]`
+    : v && typeof v === 'object' ? `{${Object.keys(v).filter((k) => v[k] !== undefined).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}`
+      : JSON.stringify(v ?? null));
+  const text = canon(plan);
+  // cyrb53: a fast 53-bit string hash; a match by accident is not a concern here.
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(h2 >>> 0).toString(16)}${(h1 >>> 0).toString(16)}${text.length.toString(16)}`;
+}
+
 /** Lay a plan from the cloud over this device, keeping what belongs to the device. */
 export function adopt(local, remote) {
   const next = structuredClone(remote);
+  // "Add to Google Calendar" is chosen per device (portable() leaves it out),
+  // so it is put back here by id. Taking the account's plan without it made
+  // the next push find nothing chosen and delete every Cadence event on Google.
+  for (const [id, t] of Object.entries(next.tasks || {})) if (local.tasks?.[id]?.pushToGoogle && t) t.pushToGoogle = true;
+  const chose = new Set((local.commitments || []).filter((c) => c?.pushToGoogle).map((c) => c.id));
+  for (const c of next.commitments || []) if (c && chose.has(c.id)) c.pushToGoogle = true;
   next.cloud = local.cloud;
   next.sources = structuredClone(local.sources || DEFAULT_STATE.sources);
   next.gmail = structuredClone(local.gmail || DEFAULT_STATE.gmail);

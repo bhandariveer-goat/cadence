@@ -1,7 +1,7 @@
 // Assignment guides: what you're doing, what to turn in, the steps (tied to
 // your planned blocks), and where the materials are.
 
-import { app, persist, push, back, render, insideCanvas, DEMO, learnedNotes } from '../core.js';
+import { app, persist, push, back, render, insideCanvas, canvasHere, DEMO, learnedNotes } from '../core.js';
 import * as canvas from '../../lib/canvas.js';
 import * as ai from '../../lib/ai.js';
 import { buildGuide, fitSteps } from '../../lib/guide.js';
@@ -12,8 +12,10 @@ const MAT_ICON = { file: I.file, page: I.page, video: I.video, link: I.link, dis
 const MAT_WORD = { file: 'File', page: 'Page', video: 'Video', link: 'Website', discussion: 'Discussion', quiz: 'Quiz', assignment: 'Assignment', textbook: 'Textbook' };
 const loading = new Set();
 
-// The student's Canvas address, for turning a material's relative link into a full one.
-const origin = () => app.S.settings.canvasHost || app.ctx.origin || '';
+// The student's Canvas address, for turning a material's relative link into a
+// full one. Only a Canvas site counts: one saved before Cadence checked it
+// could have been set by a script on the page.
+const origin = () => canvas.canvasOrigin(app.S.settings.canvasHost) || canvasHere();
 
 /** The offline guide, rewritten by Claude when a key is set. */
 export function composeGuide(t) {
@@ -143,7 +145,7 @@ export function viewGuide() {
 
     <div class="section"><div class="section-head"><h2>Where to find what you need</h2></div>
       <div class="card flush">
-        ${g.materials.length ? g.materials.map((m) => `<div class="item tap" data-act="open-material" data-task="${t.id}" data-mid="${m.id}" role="button" tabindex="0">
+        ${g.materials.length ? g.materials.map((m) => `<div class="item tap" data-act="open-material" data-task="${esc(t.id)}" data-mid="${esc(m.id)}" role="button" tabindex="0">
             <span class="mat-ic big t-${m.type}">${svg(MAT_ICON[m.type] || I.link, 18)}</span>
             <div class="grow"><div class="t">${esc(m.title)}</div><div class="m">${esc(m.why || `${MAT_WORD[m.type] || 'Link'} · ${m.source}`)}</div></div>
             ${m.type === 'textbook' ? '' : `<span class="muted">${svg(I.external, 16)}</span>`}</div>`).join('')
@@ -160,16 +162,16 @@ export function viewGuide() {
 
     <div class="guide-actions">
       ${t.url ? `<button class="btn soft" data-act="open-url" data-url="${esc(t.url)}">${svg(I.external, 15)} Canvas</button>` : ''}
-      ${isDone ? `<button class="btn soft" data-act="reopen" data-id="${t.id}">Mark not done</button>`
-        : `<button class="btn primary" data-act="complete" data-id="${t.id}">${svg(I.check, 15)} Mark done</button>`}
+      ${isDone ? `<button class="btn soft" data-act="reopen" data-id="${esc(t.id)}">Mark not done</button>`
+        : `<button class="btn primary" data-act="complete" data-id="${esc(t.id)}">${svg(I.check, 15)} Mark done</button>`}
     </div>
     ${isDone || !app.S.sources?.google?.push ? '' : `<div class="row mt3">
-      <button class="btn small ${t.pushToGoogle ? 'soft' : 'ghost'} block" data-act="push-item-toggle" data-id="${t.id}" data-kind="assignment">
+      <button class="btn small ${t.pushToGoogle ? 'soft' : 'ghost'} block" data-act="push-item-toggle" data-id="${esc(t.id)}" data-kind="assignment">
         ${svg(I.cal, 14)} ${t.pushToGoogle ? 'On your Google Calendar' : 'Add its blocks to Google Calendar'}</button></div>`}
     ${isDone ? '' : `<div class="row wrap mt2">
-      <button class="btn small ghost" data-act="edit" data-id="${t.id}">Change time</button>
-      <button class="btn small ghost" data-act="pin" data-id="${t.id}">${t.pinned ? 'Unpin' : 'Do this first'}</button>
-      <button class="btn small ghost" data-act="dismiss" data-id="${t.id}">${t.source === 'manual' ? 'Delete' : 'Not doing this'}</button></div>`}
+      <button class="btn small ghost" data-act="edit" data-id="${esc(t.id)}">Change time</button>
+      <button class="btn small ghost" data-act="pin" data-id="${esc(t.id)}">${t.pinned ? 'Unpin' : 'Do this first'}</button>
+      <button class="btn small ghost" data-act="dismiss" data-id="${esc(t.id)}">${t.source === 'manual' ? 'Delete' : 'Not doing this'}</button></div>`}
   </div>`;
 }
 

@@ -11,7 +11,8 @@
 // what to do now, what is left tonight, whether Friday evening is free, and
 // what would move if something were added.
 
-import { addDays, startOfDay, atTime, dateKey, uid, fmtMinutes, fmtClock, MIN, DAY as DAY_MS } from './util.js';
+import { addDays, startOfDay, dateKey, uid, fmtMinutes, fmtClock, spanOn, MIN, DAY as DAY_MS } from './util.js';
+import { clockTime, calendarDate, wholeMinutes, realMoment, isBedtime, isWakeTime, isUntil, MAX_TASK_MINUTES } from './clock.js';
 import { newCommitment, KINDS, isFixed, weekProgress } from './habits.js';
 import { classify } from './estimator.js';
 import { recomputeState, allBusy, plannable } from './replanner.js';
@@ -21,13 +22,16 @@ import { addNote, forgetNote, setPrefs, memoryView } from './memory.js';
 import { atRisk } from './scheduler.js';
 
 // Time and date helpers: two-digit numbers, "HH:MM" to minutes and back
-// (wrapping round midnight), checks for a time and a YYYY-MM-DD date, and
-// noon on a date (safe from daylight-saving edges).
+// (wrapping round midnight), checks for a real time and a real YYYY-MM-DD
+// date (lib/clock.js: "25:00" and "2026-02-30" are neither), and noon on a
+// date (safe from daylight-saving edges).
 const pad = (n) => String(n).padStart(2, '0');
 export const toMin = (hhmm) => { const [h, m] = String(hhmm).split(':').map(Number); return h * 60 + (m || 0); };
 export const fromMin = (t) => { const m = ((Math.round(t) % 1440) + 1440) % 1440; return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`; };
-const isTime = (v) => /^\d{1,2}:\d{2}$/.test(String(v || ''));
-const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
+const isTime = (v) => clockTime(v) != null;
+const isDate = (v) => calendarDate(v) != null;
+// Weekday numbers 0 (Sunday) to 6, each once; null when any is not one.
+const weekdayList = (v) => (Array.isArray(v) && v.every((d) => Number.isInteger(d) && d >= 0 && d <= 6) ? [...new Set(v)] : null);
 const noon = (k) => new Date(`${k}T12:00:00`);
 
 /** "6pm", "6:30pm", "midnight": how a person says a clock time. */
@@ -271,26 +275,31 @@ export function applyOps(state, ops, now = new Date()) {
   return done;
 }
 
+// Every operation checks its own values here, whoever made it (the model,
+// through lib/agentllm.js, or the offline reader in lib/agent.js): a value
+// that is not real refuses the operation (false) instead of being stored.
 const APPLY = {
   event(state, op, now) {
-    if (!isTime(op.start) || !isTime(op.end)) return false;
+    const start = clockTime(op.start), end = clockTime(op.end);
+    // The same start and end was read as running round the clock: a 24-hour block.
+    if (!start || !end || start === end) return false;
+    const days = op.days?.length ? weekdayList(op.days) : [];
+    if (!days) return false;
     const rule = uid('rule');
     const stamps = [];
-    if (op.days?.length) {
+    if (days.length) {
       for (let i = 0; i < HORIZON_WEEKS * 7; i++) {
         const d = addDays(startOfDay(now), i);
-        if (op.days.includes(d.getDay())) stamps.push(d);
+        if (days.includes(d.getDay())) stamps.push(d);
       }
     } else {
       for (const k of (op.dates?.length ? op.dates : [dateKey(now)])) if (isDate(k)) stamps.push(noon(k));
     }
     let added = 0;
     for (const day of stamps) {
-      const s = atTime(day, op.start);
-      let e = atTime(day, op.end);
-      if (e <= s) e = addDays(e, 1);
+      const [s, e] = spanOn(day, start, end);
       if (e < now) continue;
-      state.busy.push({ id: uid('agent'), title: op.title || 'Busy', start: s.toISOString(), end: e.toISOString(), source: 'agent', rule, allDay: false });
+      state.busy.push({ id: uid('agent'), title: String(op.title || 'Busy').slice(0, 200), start: s.toISOString(), end: e.toISOString(), source: 'agent', rule, allDay: false });
       added++;
     }
     return added > 0;
@@ -298,13 +307,19 @@ const APPLY = {
 
   activity(state, op) {
     const kind = KINDS[op.type] ? op.type : 'custom';
-    const fixed = op.mode === 'fixed' && op.days?.length && isTime(op.start) && isTime(op.end);
-    const minutes = fixed ? Math.max(15, toMin(op.end) - toMin(op.start)) : Math.max(10, op.minutes || 30);
+    const days = op.days?.length ? weekdayList(op.days) : [];
+    if (!days) return false;
+    const start = clockTime(op.start), end = clockTime(op.end);
+    const fixed = op.mode === 'fixed' && days.length && start && end;
+    // Set times that are not real, or that end before they start, refuse the
+    // activity rather than quietly turning it into a flexible one.
+    if (op.mode === 'fixed' && (!fixed || toMin(end) <= toMin(start))) return false;
+    const minutes = fixed ? Math.max(15, toMin(end) - toMin(start)) : wholeMinutes(op.minutes, 10, 600) || 30;
     state.commitments.push(newCommitment({
-      title: op.title, kind,
-      schedule: fixed ? { mode: 'fixed', days: [...op.days], start: op.start, end: op.end } : { mode: 'flexible' },
-      target: { sessions: fixed ? op.days.length : Math.max(1, op.sessions || 3), minutes },
-      days: fixed ? [] : (op.days || [])
+      title: String(op.title || '').slice(0, 200), kind,
+      schedule: fixed ? { mode: 'fixed', days: [...days], start, end } : { mode: 'flexible' },
+      target: { sessions: fixed ? days.length : wholeMinutes(op.sessions, 1, 14) || 3, minutes },
+      days: fixed ? [] : days
     }));
   },
   // Older callers still say "commitment".
@@ -313,13 +328,16 @@ const APPLY = {
   },
 
   task(state, op) {
-    const due = new Date(op.due);
-    if (isNaN(due)) return false;
+    // A real date between 2000 and 2100: 1970 or 9999 was "added" and then
+    // never shown, because the plan cannot use it.
+    const due = realMoment(op.due);
+    if (!due) return false;
+    if (op.minutes != null && !wholeMinutes(op.minutes, 1, MAX_TASK_MINUTES)) return false;
     const id = uid('you');
     const t = {
-      id, source: 'manual', title: op.title || 'Assignment', due: due.toISOString(), status: 'todo',
-      courseName: op.course || '', description: '', points: null, url: null,
-      userEstimateMin: op.minutes || null, createdAt: new Date().toISOString()
+      id, source: 'manual', title: String(op.title || 'Assignment').slice(0, 200), due: due.toISOString(), status: 'todo',
+      courseName: String(op.course || '').slice(0, 60), description: '', points: null, url: null,
+      userEstimateMin: op.minutes != null ? wholeMinutes(op.minutes, 1, MAX_TASK_MINUTES) : null, createdAt: new Date().toISOString()
     };
     t.category = classify(t);
     state.tasks[id] = t;
@@ -327,6 +345,12 @@ const APPLY = {
   },
 
   day(state, op, now) {
+    // "Until 25:30" or "until 5:30am" is no time to stop tonight: refused
+    // whole, rather than stored and ignored while the reply says it was set.
+    if (op.until != null && !(isTime(op.until) && isUntil(op.until))) return false;
+    if (op.startAt != null && !isTime(op.startAt)) return false;
+    if (op.budgetMin != null && !Number.isFinite(op.budgetMin)) return false;
+    if (!(op.dates || []).some(isDate)) return false;
     state.dayOverrides ||= {};
     for (const k of op.dates || []) {
       if (!isDate(k)) continue;
@@ -344,8 +368,8 @@ const APPLY = {
         // then bed") goes when the amount changes; one she stated stays.
         if (next.untilAuto && !isTime(op.until)) { delete next.until; delete next.untilAuto; }
       }
-      if (isTime(op.startAt)) next.startAt = op.startAt;
-      if (isTime(op.until)) { next.until = op.until; if (op.untilAuto) next.untilAuto = true; else delete next.untilAuto; }
+      if (isTime(op.startAt)) next.startAt = clockTime(op.startAt);
+      if (isTime(op.until)) { next.until = clockTime(op.until); if (op.untilAuto) next.untilAuto = true; else delete next.untilAuto; }
       if (op.note) next.note = String(op.note).slice(0, 80);
       // "Keep my 10pm limit": the assistant stops moving tonight later to fit
       // what is due tomorrow (lib/agentllm.js). A new limit without it lets
@@ -358,18 +382,30 @@ const APPLY = {
 
   school(state, op) {
     const sc = state.school;
+    // Everything is checked before anything changes: a day, a time or school
+    // hours that end before they start refuse the whole change.
+    const dates = [...(op.offDates || []), ...(op.onDates || []), ...(op.early || []).map((e) => e?.date)];
+    if (dates.some((k) => !isDate(k)) || (op.early || []).some((e) => !isTime(e?.time))) return false;
+    if ((op.start != null && !isTime(op.start)) || (op.end != null && !isTime(op.end))) return false;
+    const start = clockTime(op.start) || clockTime(sc.start) || '08:30', end = clockTime(op.end) || clockTime(sc.end) || '15:30';
+    if ((op.start != null || op.end != null) && toMin(end) <= toMin(start)) return false;
+    if (op.days != null && !(weekdayList(op.days)?.length)) return false;
     sc.off ||= {}; sc.early ||= {};
-    for (const k of op.offDates || []) if (isDate(k)) { sc.off[k] = true; delete sc.early[k]; }
-    for (const k of op.onDates || []) if (isDate(k)) { delete sc.off[k]; delete sc.early[k]; }
-    for (const e of op.early || []) if (isDate(e.date) && isTime(e.time)) { sc.early[e.date] = e.time; delete sc.off[e.date]; }
-    if (isTime(op.start)) sc.start = op.start;
-    if (isTime(op.end)) sc.end = op.end;
-    if (Array.isArray(op.days) && op.days.length) sc.days = op.days.filter((d) => d >= 0 && d <= 6);
+    for (const k of op.offDates || []) { sc.off[k] = true; delete sc.early[k]; }
+    for (const k of op.onDates || []) { delete sc.off[k]; delete sc.early[k]; }
+    for (const e of op.early || []) { sc.early[e.date] = clockTime(e.time); delete sc.off[e.date]; }
+    if (op.start != null) sc.start = start;
+    if (op.end != null) sc.end = end;
+    if (op.days != null) sc.days = weekdayList(op.days);
   },
 
   sleep(state, op) {
-    if (isTime(op.bed)) state.sleep.bed = op.bed;
-    if (isTime(op.wake)) state.sleep.wake = op.wake;
+    // A bedtime is in the evening or the small hours, a waking time in the
+    // morning: "bed at 25:00" was stored, then read as 1pm.
+    if ((op.bed != null && !isBedtime(op.bed)) || (op.wake != null && !isWakeTime(op.wake))) return false;
+    if (op.bed == null && op.wake == null) return false;
+    if (op.bed != null) state.sleep.bed = clockTime(op.bed);
+    if (op.wake != null) state.sleep.wake = clockTime(op.wake);
   },
 
   done(state, op) {
@@ -381,8 +417,9 @@ const APPLY = {
 
   estimate(state, op) {
     const t = state.tasks[op.taskId];
-    if (!t || !(op.minutes > 0)) return false;
-    t.userEstimateMin = Math.round(op.minutes);
+    const minutes = wholeMinutes(op.minutes, 1, MAX_TASK_MINUTES);
+    if (!t || !minutes) return false;
+    t.userEstimateMin = minutes;
     t.estimateBoost = 0;
   },
 
@@ -404,6 +441,7 @@ const APPLY = {
       const hit = (state.busy || []).find((b) => b.id === op.id);
       if (!hit) return false;
       const same = (b) => (hit.rule ? b.rule === hit.rule : b.id === hit.id || (b.title === hit.title && b.source === hit.source));
+      if (op.date != null && !isDate(op.date)) return false;
       if (op.date) {
         // One date was named: take the occurrence on that date, which is not
         // necessarily the one the name was matched against (the earliest).
@@ -418,7 +456,7 @@ const APPLY = {
     }
     if (op.target === 'activity') {
       const c = (state.commitments || []).find((x) => x.id === op.id);
-      if (!c) return false;
+      if (!c || (op.date != null && !isDate(op.date))) return false;
       if (op.date) { (c.skip ||= {})[op.date] = true; return true; }
       c.archived = true;
       return true;

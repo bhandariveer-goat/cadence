@@ -174,11 +174,15 @@ await test('adopting the account copy keeps what storage holds now, not an old c
   const T0 = '2026-11-01T00:00:00.000Z', T1 = '2026-11-02T00:00:00.000Z';
   core.app.S.editedAt = T0;
   core.app.S.cloud = { ...core.app.S.cloud, seenAt: T0 };
+  // Sync decides from the plan as stored, which every page writes to (not
+  // from this page's copy): stored, it last matched the account at T0, with
+  // nothing changed since.
+  // Signed in to the account (sync only runs then), as stored.
+  await store.update((st) => { st.editedAt = T0; st.cloud = { ...st.cloud, seenAt: T0, conflict: false }; st.account = { ...st.account, mode: 'cloud', id: 'u1' }; return st; });
   const remote = structuredClone(stale);
   remote.profile.name = 'From the account';
-  core.app.cloud = { signedIn: true, head: async () => T1, pull: async () => ({ editedAt: T1, data: remote }) };
-  await core.syncDown();
-  core.app.cloud = null;
+  core.app.cloud = { signedIn: true, user: () => ({ id: 'u1' }), head: async () => T1, pull: async () => ({ editedAt: T1, data: remote }) };
+  try { await core.syncDown(); } finally { core.app.cloud = null; }
   const now = stored();
   eq([now.profile.name, now.gmail.enabled], ['From the account', false], 'the account copy is adopted, the disconnect stays');
   ok(!now.sources.mail.events.some((e) => e.id === 'mail_a_0') && now.sources.mail.dismissed.mail_a_0, 'the deleted event stays deleted');
@@ -190,6 +194,18 @@ await test('restoring a snapshot made before email events changed plans again ar
   await core.restore(snapshot);
   ok(stored().sources.mail.events.length > 0, 'the events found since are kept');
   ok(stored().plan?.generatedAt && stored().plan.generatedAt !== snapshot.plan?.generatedAt, 'the plan was made again');
+});
+await test('Regression: a Gmail reply written in HTML adds only what the reply says, not the email it quotes (M1)', async () => {
+  await seed();
+  const before = BOX;
+  const moved = day(4), was = day(2);
+  // The way Gmail writes a reply: the earlier email in a blockquote below its "On ... wrote:" line, with no ">" marks.
+  const html = `<div dir="ltr">Practice has been moved to ${longName(moved)} at 5pm.</div><br><div class="gmail_quote"><div dir="ltr" class="gmail_attr">On Mon, Dec 7, 2026 at 8:00 AM Coach Lee &lt;<a href="mailto:coach.lee@school.org">coach.lee@school.org</a>&gt; wrote:<br></div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><div dir="ltr">Practice is ${longName(was)} at 4pm in the gym.</div></blockquote></div>`;
+  BOX = { r: { id: 'r', internalDate: String(NOW - 3600000), labelIds: ['INBOX'], snippet: '', payload: { mimeType: 'text/html', headers: [{ name: 'From', value: 'Coach Lee <coach.lee@school.org>' }, { name: 'Subject', value: 'Re: Practice' }], body: { data: b64(html) } } } };
+  try {
+    await core.refreshMail({ quiet: true });
+    eq(stored().sources.mail.events.map((e) => [e.mail.date, e.mail.startTime]), [[window.__mailEvents.ymd(moved), '17:00']]);
+  } finally { BOX = before; }
 });
 await test('signing out removes the events and the sign-in', async () => {
   await seed();

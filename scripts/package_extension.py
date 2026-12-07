@@ -12,7 +12,9 @@ manifest names exists, and every relative import in the JavaScript (static
 `from '...'` and dynamic `import('...')`) points at a file inside the package.
 It refuses to build if src/config.js has no site address, because the
 extension sends people to the website for the privacy policy, the terms and
-sign-in links, and without an address those would lead nowhere.
+sign-in links, and without an address those would lead nowhere; or if
+manifest.json's externally_connectable does not name that address, because
+the website could then not ask the extension for the events it found in email.
 
 Uses only the standard library.
 """
@@ -73,6 +75,13 @@ def problems(paths):
     domain = re.search(r"domain:\s*'([^']*)'", config)
     if not domain or not domain.group(1).strip():
         found.append("src/config.js has no site.domain: the extension's privacy, terms and sign-in links would lead nowhere")
+    else:
+        # The website asks the extension for the events it found in email; the
+        # extension answers only the addresses named here. A new domain in
+        # src/config.js without this would leave that silently not working.
+        site = f'https://{domain.group(1).strip()}/*'
+        if site not in manifest.get('externally_connectable', {}).get('matches', []):
+            found.append(f'manifest.json externally_connectable does not name {site}: the website could not reach the extension')
     if re.search(r"supabaseUrl:\s*'http://", config):
         found.append('src/config.js points Supabase at a test server, not a real project')
     return found, manifest

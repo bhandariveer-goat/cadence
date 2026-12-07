@@ -32,7 +32,7 @@ function build(query) {
   const add = (x) => { if (!q || `${x.label} ${x.hint || ''}`.toLowerCase().includes(q)) out.push(x); };
 
   const cur = currentSession();
-  if (cur) add({ label: `Start ${cur.title}`, hint: 'Begin the next block', icon: I.play, kind: 'Action', run: () => document.querySelector(`[data-act="start-session"][data-id="${cur.id}"]`)?.click() || go('today') });
+  if (cur) add({ label: `Start ${cur.title}`, hint: 'Begin the next block', icon: I.play, kind: 'Action', run: () => document.querySelector(`[data-act="start-session"][data-id="${CSS.escape(cur.id)}"]`)?.click() || go('today') });
   add({ label: 'Ask Cadence', hint: 'Say what is going on and the plan changes', icon: I.chat, kind: 'Action', run: () => document.dispatchEvent(new CustomEvent('cadence:act', { detail: { act: 'agent-open' } })) });
   add({ label: 'Add an activity', hint: 'Practice, team, job, goal', icon: I.plus, kind: 'Action', run: () => document.dispatchEvent(new CustomEvent('cadence:act', { detail: { act: 'add-commit' } })) });
   add({ label: 'Add an assignment', hint: 'Type it how you would say it', icon: I.list, kind: 'Action', run: () => { go('plan'); setTimeout(() => $('.quickadd input')?.focus(), 60); } });
@@ -156,7 +156,7 @@ export function installShortcuts(actions) {
     if (k === 'c') { e.preventDefault(); return actions.checkinPicker(); }
     if (k === 'n') {
       const cur = currentSession();
-      if (cur) { e.preventDefault(); document.querySelector(`[data-act="start-session"][data-id="${cur.id}"]`)?.click(); }
+      if (cur) { e.preventDefault(); document.querySelector(`[data-act="start-session"][data-id="${CSS.escape(cur.id)}"]`)?.click(); }
       return;
     }
     if (nav[k]) { e.preventDefault(); return go(nav[k]); }

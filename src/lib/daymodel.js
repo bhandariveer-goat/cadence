@@ -15,13 +15,20 @@
 // minutes tonight", "I can stay up till midnight". They are stored against
 // that date and expire with it.
 
-import { atTime, addDays, startOfDay, dateKey } from './util.js';
+import { atTime, addDays, startOfDay, dateKey, spanOn } from './util.js';
+import { clockTime, isBedtime, isWakeTime, isUntil } from './clock.js';
 
-// "HH:MM" to minutes after midnight and back (wrapping round midnight), and
-// whether a value is a time at all.
+// "HH:MM" to minutes after midnight and back (wrapping round midnight).
 const toMin = (hhmm) => { const [h, m] = String(hhmm).split(':').map(Number); return h * 60 + (m || 0); };
 const fromMin = (t) => { const m = ((Math.round(t) % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
-const valid = (hhmm) => /^\d{1,2}:\d{2}$/.test(String(hhmm || ''));
+
+// The saved hours, each checked (lib/clock.js) as it is read. A value that is
+// not a real time, or not a bedtime ("25:00", "7:5", bed at 6am, from an old
+// version or a broken sync) is read as the usual one instead: before, it made
+// weeks with no time in them at all, or homework at 1am.
+const USUAL = { bed: '22:30', wake: '07:00', schoolStart: '08:30', schoolEnd: '15:30' };
+const bedOf = (st) => (isBedtime(st.sleep?.bed) ? clockTime(st.sleep.bed) : USUAL.bed);
+const wakeOf = (st) => (isWakeTime(st.sleep?.wake) ? clockTime(st.sleep.wake) : USUAL.wake);
 
 // The few numbers this model rests on, in one place.
 export const DAY = {
@@ -50,8 +57,7 @@ export function isSchoolDay(st, day) {
 
 /** When school lets out on this date (an early-release day ends sooner). */
 export function schoolEnd(st, day) {
-  const early = st.school?.early?.[dateKey(day)];
-  return valid(early) ? early : (st.school?.end || '15:30');
+  return clockTime(st.school?.early?.[dateKey(day)]) || clockTime(st.school?.end) || USUAL.schoolEnd;
 }
 
 /**
@@ -62,17 +68,19 @@ export function workWindows(st, day) {
   const o = overrideFor(st, day) || {};
   if (o.off) return [];
 
-  const sleep = st.sleep || { bed: '22:30', wake: '07:00' };
   let start;
   if (isSchoolDay(st, day)) start = fromMin(toMin(schoolEnd(st, day)) + DAY.settleAfterSchool);
-  else start = fromMin(Math.max(toMin(sleep.wake) + DAY.wakeUpBuffer, toMin(DAY.earliestFreeDay)));
+  else start = fromMin(Math.max(toMin(wakeOf(st)) + DAY.wakeUpBuffer, toMin(DAY.earliestFreeDay)));
 
   // Bed past midnight is still "tonight": 00:30 means the window runs over.
-  const bed = toMin(sleep.bed) < toMin('05:00') ? toMin(sleep.bed) + 1440 : toMin(sleep.bed);
+  const bedMin = toMin(bedOf(st));
+  const bed = bedMin < toMin('05:00') ? bedMin + 1440 : bedMin;
   let end = fromMin(bed - DAY.windDown);
 
-  if (valid(o.startAt)) start = o.startAt;
-  if (valid(o.until)) end = o.until;
+  if (clockTime(o.startAt)) start = clockTime(o.startAt);
+  // A stop time between 5am and 8am is neither tonight nor a time that day
+  // (lib/clock.js isUntil): read as this morning, it took the whole day away.
+  if (isUntil(o.until)) end = clockTime(o.until);
   // An end in the small hours belongs to tonight, not to this morning. And a
   // start at or after the end is no window at all: read as clock times it
   // would wrap round to most of tomorrow.
@@ -84,6 +92,22 @@ export function workWindows(st, day) {
 
 /** The availability the scheduler asks for: a function of the date. */
 export const dayWindows = (st) => (day) => workWindows(st, day);
+
+/**
+ * The date whose evening a moment belongs to (YYYY-MM-DD). With bed at 1am,
+ * 12:15am is still the night before: its work counts against that night's
+ * limit and any number set for it ("ninety minutes tonight"). Any other moment
+ * belongs to its own date.
+ */
+export function eveningOf(st, at = new Date()) {
+  const t = +new Date(at);
+  const prev = addDays(startOfDay(new Date(t)), -1);
+  for (const w of workWindows(st, prev)) {
+    const [s, e] = spanOn(prev, w.start, w.end);
+    if (t >= +s && t < +e) return dateKey(prev);
+  }
+  return dateKey(new Date(t));
+}
 
 /** How much a date can carry at the very most, before anything is levelled. */
 export function dayCeiling(st, day) {
@@ -111,16 +135,17 @@ export function dayCap(st, day, level) {
 export function schoolBlocks(st, from = new Date(), days = 21) {
   const out = [];
   const sc = st.school || {};
-  if (!valid(sc.start) || !valid(sc.end)) return out;
+  const start = clockTime(sc.start);
+  if (!start || !clockTime(sc.end)) return out;
   for (let i = -1; i < days; i++) {
     const d = addDays(startOfDay(from), i);
     if (!isSchoolDay(st, d)) continue;
     const end = schoolEnd(st, d);
-    if (toMin(end) <= toMin(sc.start)) continue;
+    if (toMin(end) <= toMin(start)) continue;
     out.push({
       id: `school_${dateKey(d)}`,
       title: sc.early?.[dateKey(d)] ? 'School (out early)' : 'School',
-      start: atTime(d, sc.start).toISOString(),
+      start: atTime(d, start).toISOString(),
       end: atTime(d, end).toISOString(),
       source: 'school'
     });
@@ -128,10 +153,12 @@ export function schoolBlocks(st, from = new Date(), days = 21) {
   return out;
 }
 
-/** Overrides and exceptions are for one date; drop them once it has passed. */
+/** Overrides and exceptions are for one date; drop them once it has passed.
+    Yesterday's are kept until today is over: "I can stay up till 1 tonight"
+    still holds at 12:30am. */
 export function pruneDayModel(st, now = new Date()) {
-  const today = dateKey(now);
+  const keepFrom = dateKey(addDays(startOfDay(now), -1));
   for (const bag of [st.dayOverrides, st.school?.off, st.school?.early]) {
-    for (const k of Object.keys(bag || {})) if (k < today) delete bag[k];
+    for (const k of Object.keys(bag || {})) if (k < keepFrom) delete bag[k];
   }
 }

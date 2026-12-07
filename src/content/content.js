@@ -39,7 +39,7 @@
     if (open && !host) mountPanel();
     if (host) host.classList.toggle('cadence-open', open);
     btn.classList.toggle('cadence-hidden', open);
-    if (open && frame) frame.contentWindow?.postMessage({ type: 'cadence:shown', context: pageContext() }, '*');
+    if (open && frame) frame.contentWindow?.postMessage({ type: 'cadence:shown', context: pageContext() }, PANEL_ORIGIN);
   }
 
   /** Adds the panel to the page: Cadence's own page in a frame, which may use
@@ -127,7 +127,7 @@
 
     if (msg.type === 'cadence:close') return togglePanel(false);
     if (msg.type === 'cadence:context') {
-      return frame.contentWindow.postMessage({ type: 'cadence:context:res', id: msg.id, context: pageContext() }, '*');
+      return frame.contentWindow.postMessage({ type: 'cadence:context:res', id: msg.id, context: pageContext() }, PANEL_ORIGIN);
     }
     if (msg.type === 'cadence:badge') {
       const el = btn.querySelector('#cadence-badge');
@@ -139,11 +139,24 @@
       let payload;
       try { payload = await canvasFetch(msg.req); }
       catch (e) { payload = { ok: false, status: 0, data: { message: e.message } }; }
-      return frame.contentWindow.postMessage({ type: 'cadence:canvas:res', id: msg.id, payload }, '*');
+      // Only to Cadence's page: if the page sent the frame somewhere else in
+      // the meantime, the student's Canvas data is not delivered there.
+      return frame.contentWindow.postMessage({ type: 'cadence:canvas:res', id: msg.id, payload }, PANEL_ORIGIN);
     }
   });
 
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg?.type === 'cadence:open') togglePanel(true);
+  // The panel's requests, over Chrome's own messaging: a script on this
+  // Canvas page can neither see these nor answer them. Only Cadence's panel
+  // page may ask, and only once the panel has been opened on this page.
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg?.type === 'cadence:open') { togglePanel(true); return; }
+    if (!frame || sender?.id !== chrome.runtime.id || !String(sender?.url || '').startsWith(PANEL_URL)) return;
+    if (msg?.type === 'cadence:context') { sendResponse({ context: pageContext() }); return; }
+    if (msg?.type === 'cadence:canvas') {
+      canvasFetch(msg.req)
+        .catch((e) => ({ ok: false, status: 0, data: { message: e.message } }))
+        .then((payload) => sendResponse({ payload }));
+      return true;                                  // the answer comes later
+    }
   });
 })();

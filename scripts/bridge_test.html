@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Panel bridge tests</title>
+  <style>body { font: 14px/1.5 system-ui, sans-serif; margin: 16px; background: #fff; color: #111; } pre { white-space: pre-wrap; }</style>
+</head>
+<body>
+  <h1>Panel bridge tests</h1>
+  <p>How the panel asks Canvas for things inside the extension, with a stand-in for Chrome's tab messaging. Test-only, never shipped.</p>
+  <pre id="out">Running...</pre>
+  <div id="toast" hidden></div>
+  <script src="/scripts/bridge_test_chrome.js"></script>
+  <script type="module" src="/scripts/bridge_test.js"></script>
+</body>
+</html>

@@ -26,17 +26,37 @@ async function api(path, opts = {}) {
   return res;
 }
 
-/** A Canvas list across pages, following its "next" links, at most `max` pages. */
+/** A Canvas list across pages, following its "next" links, at most `max` pages.
+    `complete` on the list is false when pages were left unread or a page was
+    not a list (a sign-in page instead of the answer): only a complete list
+    can show that something is no longer in Canvas. */
 async function apiAll(path, { max = 4 } = {}) {
   let out = [];
   let next = path;
+  let whole = true;
   for (let i = 0; i < max && next; i++) {
     const res = await api(next);
+    if (!Array.isArray(res.data)) whole = false;
     out = out.concat(Array.isArray(res.data) ? res.data : []);
     const m = (res.link || '').match(/<([^>]+)>;\s*rel="next"/);
     next = m ? m[1] : null;
   }
+  out.complete = whole && !next;
   return out;
+}
+
+/** The address of a Canvas site Cadence runs on (manifest.json content
+    scripts), as an origin, or '' for anything else. */
+export function canvasOrigin(value) {
+  let u;
+  try { u = new URL(String(value || '')); } catch { return ''; }
+  return u.protocol === 'https:' && /\.(instructure|canvaslms)\.com$/i.test(u.hostname) ? u.origin : '';
+}
+
+/** A link from Canvas, kept only when it leads to that Canvas site. */
+export function onCanvas(url, origin) {
+  if (!url || !origin) return null;
+  try { return new URL(String(url), origin).origin === origin ? url : null; } catch { return null; }
 }
 
 /** The signed-in Canvas user. */
@@ -83,6 +103,19 @@ const TYPE_MAP = {
   planner_note: 'note'
 };
 
+/**
+ * The task id a planner item is kept under, and the id it was kept under
+ * before (or null). A graded quiz or discussion is also an assignment, and
+ * the course sweep and the calendar feed know it by its assignment id: keyed
+ * by its own quiz or topic id, the same work was planned twice. It is keyed
+ * by the assignment, and keeps its own id for its guide (canvasId).
+ */
+export function plannerKeys(item) {
+  const p = item?.plannable || {};
+  const ownId = `canvas_${item?.plannable_type}_${p.id || item?.plannable_id}`;
+  return p.assignment_id ? { id: `canvas_assignment_${p.assignment_id}`, legacyId: ownId } : { id: ownId, legacyId: null };
+}
+
 /** Normalize a planner item into Cadence's task shape. */
 export function taskFromPlannerItem(item, courseNameById = {}) {
   const p = item.plannable || {};
@@ -99,8 +132,10 @@ export function taskFromPlannerItem(item, courseNameById = {}) {
 
   if (!submitted && isStale({ due })) return null;
 
+  const { id, legacyId } = plannerKeys(item);
   const task = {
-    id: `canvas_${item.plannable_type}_${p.id || item.plannable_id}`,
+    id,
+    ...(legacyId ? { legacyId } : {}),
     source: 'canvas',
     canvasType: type,
     canvasId: String(p.id || item.plannable_id || ''),
@@ -133,11 +168,15 @@ export function taskFromAssignment(a, course) {
   const submitted = !!(sub.submitted_at || sub.workflow_state === 'graded' || sub.excused);
   if (isStale({ due: a.due_at })) return null;
   if (!a.due_at && submitted) return null;
+  // A quiz's or discussion's guide is read by its quiz or topic id, not the
+  // assignment's (canvas.js fetchGuideData).
+  const quiz = a.is_quiz_assignment && a.quiz_id;
+  const topic = a.discussion_topic?.id;
   const task = {
     id: `canvas_assignment_${a.id}`,
     source: 'canvas',
-    canvasType: a.is_quiz_assignment ? 'quiz' : 'assignment',
-    canvasId: String(a.id),
+    canvasType: quiz ? 'quiz' : topic ? 'discussion_topic' : a.is_quiz_assignment ? 'quiz' : 'assignment',
+    canvasId: String(quiz || topic || a.id),
     courseId: course ? String(course.id) : (a.course_id ? String(a.course_id) : null),
     courseName: course?.name || '',
     title: a.name || 'Untitled assignment',
@@ -149,6 +188,48 @@ export function taskFromAssignment(a, course) {
   };
   task.category = classify(task);
   return task;
+}
+
+/**
+ * Which Canvas tasks (read from inside Canvas) Canvas no longer has for the
+ * student, and which it has but the student dismissed in the Canvas planner.
+ * A task counts as gone only where what was read was complete: due inside
+ * the planner's window when every page of the planner came back, or an
+ * assignment of a course whose whole assignment list came back.
+ *
+ * @param read  { planner: { items, from, to }, courses: [{ id, assignments }] }:
+ *              the lists as Canvas sent them (from apiAll, with `complete`),
+ *              `from` and `to` the planner's window in ms. A course whose list
+ *              could not be read has assignments: null.
+ * @returns {{ gone: string[], dismissed: Set<string> }}  task ids; the caller
+ *              keeps any the student has done something with.
+ */
+export function goneFromCanvas(tasks, { planner = {}, courses = [] } = {}) {
+  const seen = new Set();
+  const dismissed = new Set();
+  for (const item of planner.items || []) {
+    const { id, legacyId } = plannerKeys(item);
+    const into = item.planner_override?.dismissed ? dismissed : seen;
+    into.add(id);
+    if (legacyId) into.add(legacyId);
+  }
+  const swept = new Set();
+  for (const c of courses) {
+    for (const a of c.assignments || []) seen.add(`canvas_assignment_${a.id}`);
+    if (c.assignments?.complete) swept.add(String(c.id));
+  }
+  const inWindow = (due) => {
+    const at = +new Date(due);
+    return !!planner.items?.complete && !!due && Number.isFinite(at) && at > planner.from + DAY && at < planner.to - DAY;
+  };
+  const gone = [];
+  for (const t of Object.values(tasks || {})) {
+    if (t?.source !== 'canvas') continue;
+    if (dismissed.has(t.id)) { gone.push(t.id); continue; }
+    if (seen.has(t.id)) continue;
+    if (inWindow(t.due) || (String(t.id).startsWith('canvas_assignment_') && swept.has(String(t.courseId)))) gone.push(t.id);
+  }
+  return { gone, dismissed };
 }
 
 /** Teacher side: publish a drafted assignment back to Canvas. */

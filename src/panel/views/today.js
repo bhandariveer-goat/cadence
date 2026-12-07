@@ -105,7 +105,7 @@ const stepCard = (key, title, sub, label, act, later) => `<div class="card">
   <div class="card-title">${title}</div>
   <div class="card-sub">${sub}</div>
   <div class="row gap2 mt3"><button class="btn primary small" data-act="${act}">${label}</button>
-    <button class="btn ghost small" data-act="prompt-dismiss" data-key="${key}">${later}</button></div>
+    <button class="btn ghost small" data-act="prompt-dismiss" data-key="${esc(key)}">${later}</button></div>
 </div>`;
 
 /** A nudge from a partner or club, until it is marked as read. */
@@ -114,7 +114,7 @@ function nudgeBanner(n) {
     ${avatar(n.from, 40)}
     <div class="grow"><div class="card-title">${esc((n.from?.name || 'Someone').split(' ')[0])} nudged you</div>
       <div class="card-sub mt0">${esc(n.message)}</div></div>
-    <button class="btn small soft" data-act="seen-nudge" data-id="${n.id}">Mark as read</button>
+    <button class="btn small soft" data-act="seen-nudge" data-id="${esc(n.id)}">Mark as read</button>
   </div>`;
 }
 
@@ -127,8 +127,8 @@ function pendingCard(c) {
         <div class="card-sub">Check in so it counts toward this week.</div></div>
     </div>
     <div class="row mt3 gap2">
-      <button class="btn primary" data-act="checkin" data-id="${c.id}">${svg(I.check, 16)} Check in</button>
-      <button class="btn soft" data-act="skip-fixed" data-id="${c.id}">Skip today</button>
+      <button class="btn primary" data-act="checkin" data-id="${esc(c.id)}">${svg(I.check, 16)} Check in</button>
+      <button class="btn soft" data-act="skip-fixed" data-id="${esc(c.id)}">Skip today</button>
     </div>
   </div>`;
 }
@@ -157,7 +157,7 @@ function nowCard(s) {
     const mats = g.materials.filter((m) => m.type !== 'textbook').slice(0, 2);
     detail = `<div class="now-meta">${esc(s.courseName || 'Homework')} · ${s.minutes} min${s.parts > 1 ? ` · part ${s.part} of ${s.parts}` : ''}</div>
       ${focus ? `<div class="now-why">${svg(I.target, 16)}<span>${esc(focus)}</span></div>` : ''}
-      ${mats.length ? `<div class="mat-chips">${mats.map((m) => `<button class="mat-chip" data-act="open-material" data-task="${t.id}" data-mid="${m.id}">
+      ${mats.length ? `<div class="mat-chips">${mats.map((m) => `<button class="mat-chip" data-act="open-material" data-task="${esc(t.id)}" data-mid="${esc(m.id)}">
           <span class="mat-ic">${svg(I.file, 12)}</span><span>${esc(m.title)}</span></button>`).join('')}</div>` : ''}`;
   }
 
@@ -168,13 +168,13 @@ function nowCard(s) {
     ${running ? `<div class="clock" id="timer">${mmss(left)}</div>` : ''}
     <div class="now-actions">
       ${running
-        ? `<button class="btn primary" data-act="${c ? 'checkin-session' : 'finish-session'}" data-id="${s.id}">${svg(I.check, 16)} Mark done</button>
-           <button class="btn soft" data-act="stop-session" data-id="${s.id}">Stop timer</button>`
-        : `<button class="btn primary" data-act="start-session" data-id="${s.id}">${svg(I.play, 14)} Start block</button>
-           ${c ? `<button class="btn soft" data-act="checkin-session" data-id="${s.id}">Log it as done</button>` : ''}
-           <button class="btn soft" data-act="skip-session" data-id="${s.id}">Move it later</button>`}
+        ? `<button class="btn primary" data-act="${c ? 'checkin-session' : 'finish-session'}" data-id="${esc(s.id)}">${svg(I.check, 16)} Mark done</button>
+           <button class="btn soft" data-act="stop-session" data-id="${esc(s.id)}">Stop timer</button>`
+        : `<button class="btn primary" data-act="start-session" data-id="${esc(s.id)}">${svg(I.play, 14)} Start block</button>
+           ${c ? `<button class="btn soft" data-act="checkin-session" data-id="${esc(s.id)}">Log it as done</button>` : ''}
+           <button class="btn soft" data-act="skip-session" data-id="${esc(s.id)}">Move it later</button>`}
       <span class="grow"></span>
-      ${t ? `<button class="btn ghost" data-act="open-guide" data-id="${t.id}">Open guide</button>` : ''}
+      ${t ? `<button class="btn ghost" data-act="open-guide" data-id="${esc(t.id)}">Open guide</button>` : ''}
     </div>
   </div>`;
 }
@@ -191,7 +191,7 @@ function restCard() {
     <div class="card-sub">${done ? 'That counts.' : 'Nothing is waiting on you.'}${nxt ? ' If you want a head start:' : ''}</div>
     ${nxt ? `<div class="row mt3">
       <div class="grow small"><b>${esc(nxt.title)}</b><div class="text-2">${esc(fmtDay(nxt.start))} · ${nxt.minutes} min</div></div>
-      <button class="btn small soft" data-act="start-session" data-id="${nxt.id}">Start it early</button>
+      <button class="btn small soft" data-act="start-session" data-id="${esc(nxt.id)}">Start it early</button>
     </div>` : ''}
   </div>`;
 }
@@ -277,7 +277,7 @@ function feedCardCompact(f) {
       ${avatar(f.who, 36)}
       <div class="grow"><div class="t">${esc(f.who.name.split(' ')[0])} · ${esc(f.title)}</div>
         <div class="m">${fmtMinutes(f.minutes)} · ${ago(f.at)}${f.note ? ` · ${esc(f.note)}` : ''}</div></div>
-      <button class="kudos ${mine ? 'on' : ''}" data-act="kudos" data-id="${f.id}" aria-pressed="${mine}" aria-label="Give kudos">${svg(I.thumb, 18)}<span>${f.kudos.length || ''}</span></button>
+      <button class="kudos ${mine ? 'on' : ''}" data-act="kudos" data-id="${esc(f.id)}" aria-pressed="${mine}" aria-label="Give kudos">${svg(I.thumb, 18)}<span>${f.kudos.length || ''}</span></button>
     </div>
   </div>`;
 }

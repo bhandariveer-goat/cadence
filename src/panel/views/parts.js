@@ -31,7 +31,7 @@ export function ringsDeck({ withAdd = true } = {}) {
   }
   for (const c of (S.commitments || []).filter((x) => !x.archived)) {
     const p = weekProgress(c, S.checkins);
-    tiles.push(`<button class="ring-tile ${p.met ? 'done' : ''}" data-act="open-commit" data-id="${c.id}" aria-label="${esc(c.title)}: ${p.label} this week">
+    tiles.push(`<button class="ring-tile ${p.met ? 'done' : ''}" data-act="open-commit" data-id="${esc(c.id)}" aria-label="${esc(c.title)}: ${p.label} this week">
       ${ring({ pct: p.pct, color: activityColor(c), size: 40, stroke: 4, inner: commitmentIcon(c), label: c.title })}
       <div class="t">${esc(c.title)}</div>
       <div class="m">${p.met ? 'Done this week' : `${p.label} this week`}</div>
@@ -71,9 +71,9 @@ export function timeline(k, { emptyText = 'Nothing planned.', byKind = false } =
       return `<div class="tl-item k-activity ${done ? 'done' : ''}"${tint(c)}>
         <div class="tl-time">${fmtTime(it.at)}</div>
         <div class="tl-node">${canCheck || done
-          ? `<button class="check ${done ? 'on' : ''}" data-act="${done ? 'undo-checkin' : 'checkin'}" data-id="${done ? it.checkin.id : c.id}" data-day="${k}" aria-label="${done ? 'Undo check-in' : `Check in: ${esc(c.title)}`}">${svg(I.check)}</button>`
+          ? `<button class="check ${done ? 'on' : ''}" data-act="${done ? 'undo-checkin' : 'checkin'}" data-id="${esc(done ? it.checkin.id : c.id)}" data-day="${k}" aria-label="${done ? 'Undo check-in' : `Check in: ${esc(c.title)}`}">${svg(I.check)}</button>`
           : '<span class="node-dot"></span>'}</div>
-        <button class="tl-card tap" data-act="open-commit" data-id="${c.id}">
+        <button class="tl-card tap" data-act="open-commit" data-id="${esc(c.id)}">
           <span class="kind">${commitmentIcon(c)}</span>
           <div class="grow"><div class="t">${esc(c.title)}</div><div class="m">${fmtTime(it.at)} to ${fmtTime(it.end)}${done ? ` · ${fmtMinutes(it.checkin.minutes)} logged` : ''}</div></div>
         </button></div>`;
@@ -81,8 +81,8 @@ export function timeline(k, { emptyText = 'Nothing planned.', byKind = false } =
     if (it.type === 'checkin') {
       const c = it.commitment;
       return `<div class="tl-item k-activity done"${tint(c)}><div class="tl-time">${fmtTime(it.at)}</div>
-        <div class="tl-node"><button class="check on" data-act="undo-checkin" data-id="${it.checkin.id}" aria-label="Undo check-in">${svg(I.check)}</button></div>
-        <button class="tl-card tap" data-act="open-commit" data-id="${c.id}"><span class="kind">${commitmentIcon(c)}</span>
+        <div class="tl-node"><button class="check on" data-act="undo-checkin" data-id="${esc(it.checkin.id)}" aria-label="Undo check-in">${svg(I.check)}</button></div>
+        <button class="tl-card tap" data-act="open-commit" data-id="${esc(c.id)}"><span class="kind">${commitmentIcon(c)}</span>
           <div class="grow"><div class="t">${esc(c.title)}</div><div class="m">${fmtMinutes(it.checkin.minutes)} logged</div></div></button></div>`;
     }
     // planned block
@@ -92,8 +92,8 @@ export function timeline(k, { emptyText = 'Nothing planned.', byKind = false } =
     const act = s.done ? 'undo-session' : c ? 'checkin-session' : 'finish-session';
     return `<div class="tl-item k-${c ? 'activity' : 'work'} ${s.done ? 'done' : ''} ${running ? 'now-line' : ''}"${c ? tint(c) : ''}>
       <div class="tl-time">${fmtTime(s.start)}</div>
-      <div class="tl-node"><button class="check ${s.done ? 'on' : ''}" data-act="${act}" data-id="${s.id}" aria-label="${s.done ? 'Mark not done' : `Done: ${esc(s.title)}`}">${svg(I.check)}</button></div>
-      <button class="tl-card tap" data-act="${c ? 'open-commit' : 'open-guide'}" data-id="${c ? c.id : s.taskId}">
+      <div class="tl-node"><button class="check ${s.done ? 'on' : ''}" data-act="${act}" data-id="${esc(s.id)}" aria-label="${s.done ? 'Mark not done' : `Done: ${esc(s.title)}`}">${svg(I.check)}</button></div>
+      <button class="tl-card tap" data-act="${c ? 'open-commit' : 'open-guide'}" data-id="${esc(c ? c.id : s.taskId)}">
         <span class="kind">${c ? commitmentIcon(c) : svg(I.school)}</span>
         <div class="grow">
           <div class="t">${esc(s.title)}</div>

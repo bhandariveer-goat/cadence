@@ -337,7 +337,7 @@ export async function checkinPicker() {
   const res = await sheet(`<h2>Check in</h2><p class="lead">What did you just do?</p>
     <div class="choices stacked">${list.map((c) => {
       const p = weekProgress(c, app.S.checkins);
-      return `<button class="choice row k-activity" style="--c:${activityColor(c)}" name="id" value="${c.id}">
+      return `<button class="choice row k-activity" style="--c:${activityColor(c)}" name="id" value="${esc(c.id)}">
         <span class="kind-ic sm">${svg(KIND_ICON[c.kind] || I.star, 16)}</span>
         <span class="grow">${esc(c.title)}<small>${p.label} this week</small></span></button>`;
     }).join('')}</div>

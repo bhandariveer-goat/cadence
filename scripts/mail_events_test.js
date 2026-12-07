@@ -596,6 +596,292 @@ await test('a sender whose name is an address does not send the address to the w
   ok(!JSON.stringify(Share.forSite(e)).includes('@'), 'no address in what the website gets');
 });
 
+// ------------------------------------------- regressions from the audit
+group('Regression: events found in email');
+{
+  const DEC7 = new Date('2026-12-07T21:00');
+  const DEC9 = new Date('2026-12-09T21:00');
+  const two = (n) => String(n).padStart(2, '0');
+  const from = (who, address) => ({ fromName: who, fromKey: address });
+  const LEE = from('Coach Lee', 'lee@school.org');
+  const DIAZ = from('Coach Diaz', 'diaz@school.org');
+  const mail = (id, subject, received, text, who = LEE) => msg(id, text, { subject, received, ...who });
+  const rules = async (list, now = DEC9) => (await M.findEvents(list, { now, engine: 'rules', order: 'md' })).events;
+  // Each email read in its own reading, in the order given, the way the extension reads new mail.
+  async function readInTurn(list, now = DEC9) {
+    const box = { ...M.blankMail(), enabled: true };
+    let last = null;
+    for (const m of list) last = M.applyFound(box, await M.findEvents([m], { now, engine: 'rules', order: 'md' }), { now, order: 'md' });
+    return { box, last };
+  }
+  const when = (list) => list.map((e) => [e.mail.date, e.mail.startTime]);
+
+  const SOCCER = mail('soc1', 'Soccer practice', '2026-12-03T09:00', 'Soccer practice is Tuesday, December 15 at 4pm on the turf.', DIAZ);
+  const QUOTED = 'Soccer practice is Tuesday, December 15 at 4pm on the turf.';
+  const REPLY = mail('soc2', 'Re: Soccer practice', '2026-12-08T09:00',
+    `Practice has been moved from Tuesday to Thursday, December 17 at 4pm because of the band concert.\n\nOn Thu, Dec 3, 2026 at 9:00 AM Coach Diaz <diaz@school.org> wrote:\n> ${QUOTED}`, DIAZ);
+
+  await test('Regression: the earlier email a reply quotes adds no event, so a moved practice stays moved (M1)', async () => {
+    eq(when(await rules([REPLY])), [['2026-12-17', '16:00']], 'the reply alone');
+    eq(M.check({ title: 'Soccer practice', date: '2026-12-15', start: '16:00', end: '', kind: 'practice', quote: QUOTED }, REPLY, DEC9).why, 'quoted from an earlier email');
+    const { box } = await readInTurn([SOCCER, REPLY]);
+    eq(when(box.events), [['2026-12-17', '16:00']], 'both emails');
+    ok(!M.promptFor(REPLY, DEC9).includes('on the turf'), 'the model is not shown the quoted email');
+  });
+  await test('Regression: a quoted email with no ">" marks, or under an Outlook header, adds no event (M1)', async () => {
+    const html = mail('soc3', 'Re: Soccer practice', '2026-12-08T09:00',
+      `Practice has been moved to Thursday, December 17 at 4pm.\n\nOn Thu, Dec 3, 2026 at 9:00 AM Coach Diaz <diaz@school.org>\nwrote:\n\n${QUOTED}`, DIAZ);
+    const outlook = mail('soc4', 'RE: Soccer practice', '2026-12-08T09:00',
+      `Practice has been moved to Thursday, December 17 at 4pm.\n\n________________________________\nFrom: Coach Diaz <diaz@school.org>\nSent: Thursday, December 3, 2026 9:00 AM\nTo: Soccer team\nSubject: Soccer practice\n\n${QUOTED}`, DIAZ);
+    const original = mail('soc6', 'RE: Soccer practice', '2026-12-08T09:00',
+      `Practice has been moved to Thursday, December 17 at 4pm.\n-----Original Message-----\nFrom: Coach Diaz\nSent: Thursday, December 3, 2026 9:00 AM\n${QUOTED}`, DIAZ);
+    const marked = mail('soc7', 'Re: Soccer practice', '2026-12-08T09:00', `Practice has been moved to Thursday, December 17 at 4pm.\n\n> ${QUOTED}`, DIAZ);
+    const bare = mail('soc8', 'RE: Soccer practice', '2026-12-08T09:00', outlook.text.replace(/_+\n/, ''), DIAZ);
+    for (const m of [html, outlook, original, marked, bare]) eq(when(await rules([m])), [['2026-12-17', '16:00']], m.id);
+    // The sender's own words that only look like a header are still read: a memo's header gives no time of sending.
+    for (const text of ['From: the coaching staff\nPractice Thursday at 4pm in the gym.', 'On Monday, Coach wrote:\nPractice Thursday at 4pm in the gym.',
+      'MEMORANDUM\nTO: All Students\nFROM: Athletic Department\nDATE: December 8, 2026\nSUBJECT: Practice\n\nPractice Thursday at 4pm in the gym.']) {
+      eq(when(await rules([mail('soc5', 'Practice', '2026-12-08T09:00', text)])), [['2026-12-10', '16:00']], text);
+    }
+  });
+
+  await test('Regression: a cancellation found by the rules removes the event it cancels (M2)', async () => {
+    const practice = mail('bb1', 'Basketball practice', '2026-12-07T08:00', 'Practice is Friday, December 11 from 3:30 to 5:30 pm.');
+    for (const cancel of [
+      mail('bb2', 'Basketball practice', '2026-12-09T07:00', 'No practice Friday, December 11.'),
+      mail('bb3', 'Re: Basketball practice', '2026-12-09T07:00', 'Friday practice is cancelled.')
+    ]) {
+      const { box, last } = await readInTurn([practice, cancel]);
+      eq(last.removed, 1, `${cancel.id} removed`);
+      ok(!box.events.some((e) => e.mail.date === '2026-12-11' && e.mail.kind !== 'cancelled'), `${cancel.id}: the practice still blocks time`);
+    }
+    // What a deleted event is remembered by is unchanged, so what was deleted stays deleted.
+    const [kept] = await rules([practice]);
+    eq(M.contentKey(kept), 'lee@school.org|2026-12-11|15:30|practice basketball practice');
+  });
+  await test('Regression: a cancellation or change of one kind leaves the other events of the same subject alone (M2, M7)', async () => {
+    const week = mail('wk1', 'This week', '2026-12-07T08:00', 'Lab report due Thursday. The game is Thursday at 7 pm. Practice is Thursday at 3:30 pm.');
+    const off = mail('wk2', 'This week', '2026-12-08T08:00', "Due to the storm, Thursday's practice is cancelled.");
+    eq((await readInTurn([week, off], DEC7)).box.events.map((e) => [e.mail.kind, e.mail.startTime]), [['due', ''], ['game', '19:00']]);
+    const moved = mail('wk3', 'This week', '2026-12-08T08:00', "Thursday's practice is moved to Friday at 5pm.");
+    const game = mail('wk4', 'This week', '2026-12-07T08:00', "The game is Friday at 6 pm. Practice is Thursday at 3:30 pm.");
+    eq((await readInTurn([game, moved], DEC7)).box.events.map((e) => [e.mail.kind, e.mail.date, e.mail.startTime]), [['game', '2026-12-11', '18:00'], ['practice', '2026-12-11', '17:00']]);
+    const both = mail('wk5', 'This week', '2026-12-07T08:00', 'The game is Thursday at 7 pm. Practice is Thursday at 3:30 pm.');
+    const butGame = mail('wk6', 'This week', '2026-12-08T08:00', "Thursday's practice is cancelled, but the game is still on.");
+    eq((await readInTurn([both, butGame], DEC7)).box.events.map((e) => [e.mail.kind, e.mail.startTime]), [['game', '19:00']]);
+  });
+
+  await test('Regression: a cancellation is about the day in its own clause, a weekday and its date being one day (M3)', async () => {
+    eq(M.dateIn('No school on Friday, December 18 for teacher planning.', '2026-12-09', 'md', 0), '2026-12-18');
+    eq(M.dateIn("Thursday's practice is cancelled, but Saturday's practice is still on at 10 am.", '2026-12-09', 'md', 23), '2026-12-10');
+    // Measured from the end of a date before the word, so a long date is not further away than it is.
+    const long = "The practice on Friday, December 11 is cancelled because of Saturday's tournament.";
+    eq(M.dateIn(long, '2026-12-09', 'md', long.indexOf('cancelled')), '2026-12-11');
+    eq((await rules([mail('cl1', 'Practice', '2026-12-09T09:00', "Practice is still on for Thursday, but Friday's game is cancelled.")])).map((e) => [e.mail.kind, e.mail.date]), [['cancelled', '2026-12-11']]);
+    eq(await rules([mail('cl2', 'Practice', '2026-12-09T09:00', 'Practice is cancelled, but we will make it up on Saturday.')]), [], 'no day in its own clause');
+    eq((await rules([mail('ns1', 'No school', '2026-12-09T09:00', 'No school on Friday, December 18 for teacher planning.', from('Main Office', 'office@school.org'))]))
+      .map((e) => [e.mail.kind, e.mail.date]), [['cancelled', '2026-12-18']]);
+    const week = mail('vb1', 'Volleyball', '2026-12-07T06:30', 'Volleyball practice is Thursday, December 10 at 3:30 pm. Our game against Westview is Saturday, December 12 at 1 pm.');
+    const update = mail('vb2', 'Volleyball', '2026-12-09T06:30', "Thursday's practice is cancelled, but Saturday's game against Westview is still on at 1 pm.");
+    const { box } = await readInTurn([week, update]);
+    eq(box.events.map((e) => [e.mail.kind, e.mail.date, e.mail.startTime]), [['game', '2026-12-12', '13:00']]);
+  });
+
+  await test('Regression: "tomorrow" in a forwarded email counts from the day that email was sent (M4)', async () => {
+    const REHEARSAL = 'Reminder: orchestra rehearsal is tomorrow from 3:30 to 5 pm in the music room.';
+    const gmail = mail('fw1', 'Fwd: Orchestra rehearsal tomorrow', '2026-12-09T19:00',
+      `FYI\n\n---------- Forwarded message ---------\nFrom: Mr. Tan <tan@school.org>\nDate: Mon, Dec 7, 2026 at 4:00 PM\nSubject: Orchestra rehearsal tomorrow\nTo: Dad <dad@home.org>\n\n${REHEARSAL}`, from('Dad', 'dad@home.org'));
+    const outlook = mail('fw2', 'FW: Orchestra rehearsal tomorrow', '2026-12-09T19:00',
+      `FYI\n\n________________________________\nFrom: Mr. Tan <tan@school.org>\nSent: Monday, December 7, 2026 4:00 PM\nTo: Parents\nSubject: Orchestra rehearsal tomorrow\n\n${REHEARSAL}`, from('Dad', 'dad@home.org'));
+    for (const m of [gmail, outlook]) {
+      eq(when(await rules([m])), [['2026-12-08', '15:30']], m.id);
+      ok(M.check({ title: 'Orchestra rehearsal', date: '2026-12-08', start: '15:30', end: '17:00', kind: 'practice', quote: REHEARSAL }, m, DEC9).event, `${m.id}: the real day is kept`);
+      eq(M.check({ title: 'Orchestra rehearsal', date: '2026-12-10', start: '15:30', end: '17:00', kind: 'practice', quote: REHEARSAL }, m, DEC9).why, 'the date does not match the quote', m.id);
+    }
+    ok(M.promptFor(gmail, DEC9).includes('forwarded from Monday, 2026-12-07'), 'the model is told when the forwarded email was sent');
+    // Apple Mail's forward, under a subject that does not say it is one.
+    const apple = mail('fw3', 'Orchestra rehearsal', '2026-12-09T19:00',
+      `FYI\n\nBegin forwarded message:\n\nFrom: Mr. Tan <tan@school.org>\nSubject: Orchestra rehearsal tomorrow\nDate: December 7, 2026 at 4:00:00 PM PST\nTo: Dad <dad@home.org>\n\n${REHEARSAL}`, from('Dad', 'dad@home.org'));
+    eq(when(await rules([apple])), [['2026-12-08', '15:30']], 'Begin forwarded message');
+  });
+
+  await test('Regression: a sentence about a game or quiz already over is not a coming event (M5)', async () => {
+    for (const [received, text] of [
+      ['2026-12-07T08:00', 'Congratulations to our varsity soccer team, who won the game 3-1 on Saturday!'],
+      ['2026-12-06T18:00', "Great effort in Saturday's game!"],
+      ['2026-12-06T18:00', "Thanks for coming to Saturday's game!"],
+      ['2026-12-08T14:00', "Scores from Friday's quiz are now posted in the gradebook."],
+      ['2026-12-07T09:00', 'Tutoring is available from Monday to Thursday in the library at lunch.']
+    ]) eq(M.rulesFind(mail('lb', 'News', received, text), { order: 'md' }), [], text);
+    // A word that looks ahead, a time or a written date keeps the sentence.
+    for (const [text, date] of [
+      ["Good luck in Saturday's game!", '2026-12-12'],
+      ["Congratulations on the win; see you at Friday's game!", '2026-12-11'],
+      ['Congratulations to the swim team; practice resumes Monday at 3:30.', '2026-12-07'],
+      ['Congratulations to the team; the awards meeting is December 18.', '2026-12-18']
+    ]) eq(M.rulesFind(mail('la', 'Team', '2026-12-07T08:00', text), { order: 'md' }).map((c) => c.date), [date], text);
+  });
+
+  await test('Regression: a time given with a time zone ("7:00 pm ET") blocks the right hours on this computer (M6)', async () => {
+    // Times in three zones: at least one of them is not this computer's, wherever the test runs. One on
+    // another day here is kept all day.
+    for (const [zone, utc] of [['7:00 pm ET', Date.UTC(2026, 11, 11, 0, 0)], ['4:00 pm PT', Date.UTC(2026, 11, 11, 0, 0)], ['19:00 UTC', Date.UTC(2026, 11, 10, 19, 0)], ['1:00 am ET', Date.UTC(2026, 11, 10, 6, 0)]]) {
+      const [e] = await rules([mail('tz', 'Math club online', '2026-12-08T09:00', `Math club online meeting on Thursday, December 10 at ${zone}.`, from('Math Circle', 'events@mathcircle.org'))]);
+      const here = new Date(utc);
+      eq(e.mail.startTime, M.ymd(here) === '2026-12-10' ? `${two(here.getHours())}:${two(here.getMinutes())}` : '', zone);
+    }
+    // A time in a zone that is not the event's own: all day, unless that zone is this computer's.
+    for (const [zone, noonUtc] of [['ET', 17], ['CT', 18], ['MT', 19], ['PT', 20], ['UTC', 12]]) {
+      const noon = new Date(Date.UTC(2026, 11, 11, noonUtc, 0));
+      eq(when(await rules([mail('tz2', 'Practice', '2026-12-08T09:00', `Practice Friday, December 11 at 4 pm, then the team webinar at 7:00 pm ${zone}.`)])),
+        [['2026-12-11', noon.getHours() === 12 && noon.getDate() === 11 ? '16:00' : '']], zone);
+    }
+    // A count before capital letters is not a time in a zone.
+    eq(when(await rules([mail('pt', 'Practice', '2026-12-08T09:00', 'Practice Friday, December 11 at 4 pm: bring 2 PT forms and 3 ET forms.')])), [['2026-12-11', '16:00']]);
+  });
+
+  await test('Regression: a change sent under its own subject replaces the event it changes (M7)', async () => {
+    const KIM = from('Coach Kim', 'kim@school.org');
+    const swim = mail('sw1', 'Swim practice', '2026-11-30T16:00', 'Swim practice is on Wednesday, December 16 from 5:00 to 6:30 pm at the aquatic center.', KIM);
+    const change = mail('sw2', 'Swim practice time change', '2026-12-04T11:00', 'Practice on Wednesday, December 16 has been moved to 6:00-7:30 pm because of a meet at the pool.', KIM);
+    const { box } = await readInTurn([swim, change], new Date('2026-12-04T12:00'));
+    eq(box.events.map((e) => [e.mail.date, e.mail.startTime, e.mail.endTime]), [['2026-12-16', '18:00', '19:30']]);
+    // A subject that is nothing but a change ("Schedule change") still matches its own forward and its next change.
+    const first = mail('sc1', 'Schedule change', '2026-12-07T08:00', 'Practice on Thursday is moved to 5pm in the gym.');
+    const forward = mail('sc2', 'Fwd: Schedule change', '2026-12-07T12:00', 'Practice on Thursday is moved to 5pm in the gym.', from('Parent', 'parent@home.org'));
+    const again = mail('sc3', 'Schedule change', '2026-12-08T08:00', 'Practice on Thursday is moved to 6pm in the gym.');
+    eq(when((await readInTurn([first, forward], DEC7)).box.events), [['2026-12-10', '17:00']], 'a forward is not added twice');
+    eq(when((await readInTurn([first, again], DEC7)).box.events), [['2026-12-10', '18:00']], 'the newer change replaces the older');
+  });
+
+  await test('Regression: the rules find every day of a list or run, more kinds of event, and a time in the next sentence (M8)', async () => {
+    eq(when(await rules([mail('l1', 'Basketball practice this week', '2026-12-07T08:10', 'Hi team,\nPractice this week is Tuesday and Thursday from 3:30 to 5:30pm in the main gym.\nBring water and your reversible jersey.')], DEC7)),
+      [['2026-12-08', '15:30'], ['2026-12-10', '15:30']], 'Tuesday and Thursday');
+    eq(when(await rules([mail('l2', 'Volleyball practice', '2026-12-07T06:30', 'Volleyball practice is Monday through Thursday this week, 3:30 to 5:30 pm.')], DEC7)).map(([d]) => d),
+      ['2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10'], 'Monday through Thursday');
+    eq(when(await rules([mail('l3', 'Tournament', '2026-12-07T06:30', 'The tournament runs Friday through Monday at 9 am.')], DEC7)).map(([d]) => d),
+      ['2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14'], 'a run goes on from its first day');
+    const kinds = async (subject, text, received = '2026-12-07T10:00') => (await rules([mail(subject, subject, received, text)], DEC7)).map((e) => [e.mail.kind, e.mail.date, e.mail.startTime]);
+    eq(await kinds('concert', 'The Winter Concert is on Thursday, December 17 at 7:00 pm in the auditorium. Students should arrive by 6:15 pm in concert black.'), [['other', '2026-12-17', '19:00']]);
+    eq(await kinds('trip', 'Permission slips for the museum field trip are due Friday. The field trip is on Tuesday, December 15, and buses leave at 8:30 am.'), [['due', '2026-12-11', ''], ['other', '2026-12-15', '08:30']]);
+    eq(await kinds('vs', 'Varsity vs. Central on Friday at 7 pm.'), [['game', '2026-12-11', '19:00']]);
+    eq(await kinds('meet', 'Wednesday, Dec 16: Wrestling meet at 5:30 pm (away)'), [['game', '2026-12-16', '17:30']]);
+    eq(await kinds('debate', 'Our debate tournament is Saturday, December 12 at Lincoln High. Check-in starts at 7:30 am and rounds run until 4 pm.', '2026-12-01T15:00'), [['game', '2026-12-12', '07:30']]);
+    // Not a time from a sentence about something else, or about another day.
+    eq(await kinds('other', 'Our debate tournament is Saturday, December 12 at Lincoln High. Office hours are at 3 pm.', '2026-12-01T15:00'), [['game', '2026-12-12', '']]);
+    eq(await kinds('another', 'Band rehearsal is Thursday. Sectionals are Friday from 3:30 to 5 pm.'), [['practice', '2026-12-10', '']]);
+  });
+  await test('Regression: an email read with and without a time keeps the timed event, and a deleted one stays deleted (M8)', async () => {
+    const orchestra = mail('or1', 'Orchestra', '2026-12-09T08:00', 'Orchestra rehearsal Thursday.\nOrchestra rehearsal Thursday runs from 3:30 to 5 pm in the music room.');
+    const { box } = await readInTurn([orchestra]);
+    eq(box.events.map((e) => [e.mail.date, e.mail.startTime, e.mail.endTime, e.allDay]), [['2026-12-10', '15:30', '17:00', false]]);
+    M.deleteEvent(box, box.events[0].id, DEC9);
+    M.applyFound(box, await M.findEvents([orchestra], { now: DEC9, engine: 'rules', order: 'md' }), { now: DEC9, order: 'md' });
+    eq(box.events.length, 0, 'not back after the email is read again');
+    // A cancellation read again stays one all-day note.
+    const off = mail('or2', 'Orchestra', '2026-12-09T08:00', 'Orchestra rehearsal at 4 pm on Friday is cancelled.');
+    const { box: notes } = await readInTurn([off, off]);
+    eq(notes.events.map((e) => [e.mail.kind, e.mail.date, e.allDay]), [['cancelled', '2026-12-11', true]]);
+  });
+
+  await test('Regression: a cancellation is checked against its own clause, so a day another clause names does not drop it (M3)', async () => {
+    const off = mail('cc1', 'Chemistry', '2026-12-09T09:00', 'Class is cancelled tomorrow, but the quiz is still on Friday.');
+    const [c] = M.rulesFind(off, { order: 'md' });
+    eq([c.kind, c.date, c.quote], ['cancelled', '2026-12-10', 'Class is cancelled tomorrow']);
+    ok(M.check(c, off, DEC9).event, 'the cancellation is kept');
+    // So it removes the practice it cancels, though its sentence also gives the game's date.
+    const practice = mail('cc2', 'Team', '2026-12-08T08:00', 'Practice is Thursday, December 10 at 3:30 pm.');
+    const cancel = mail('cc3', 'Team', '2026-12-09T08:00', "Thursday's practice is cancelled, but the game on December 12 is still on.");
+    const { box, last } = await readInTurn([practice, cancel]);
+    eq([last.removed, box.events.length], [1, 0]);
+  });
+  await test('Regression: a day gone by is never read as the next one, so "last Friday\'s practice was cancelled" leaves next Friday\'s alone (M2, M5)', async () => {
+    const practice = mail('ls1', 'Basketball', '2026-12-07T08:00', 'Practice is Friday, December 11 at 3:30 pm.');
+    const old = mail('ls2', 'Basketball', '2026-12-09T08:00', "Last Friday's practice was cancelled, so we will make it up on Saturday at 9 am.");
+    const { box, last } = await readInTurn([practice, old]);
+    eq([last.removed, when(box.events)], [0, [['2026-12-11', '15:30']]]);
+    // A sentence about a day to come is read for that day, not for the day gone by it also names.
+    eq(M.rulesFind(mail('ls3', 'Team', '2026-12-09T08:00', 'We missed practice last Friday, so practice will be Saturday at 9 am.'), { order: 'md' }).map((c) => [c.date, c.start]), [['2026-12-12', '09:00']]);
+    eq(M.rulesFind(mail('ls4', 'Team', '2026-12-09T08:00', "Last Tuesday's quiz grades are posted; the next quiz is Thursday."), { order: 'md' }).map((c) => [c.kind, c.date]), [['due', '2026-12-10']]);
+    // Nor is a time taken from a sentence about a day gone by.
+    eq(M.rulesFind(mail('ls5', 'Team', '2026-12-09T08:00', "Practice is Thursday. Last Friday's practice started at 4 pm."), { order: 'md' }).map((c) => [c.date, c.start]), [['2026-12-10', '']]);
+  });
+  await test('Regression: a change that writes out the old date replaces it, however far it moves (M7)', async () => {
+    const GOMEZ = from('Mr. Gomez', 'gomez@school.org');
+    const first = mail('pp1', 'Debate tournament', '2026-12-01T15:00', 'Our debate tournament is Saturday, December 12 from 8 am to 4 pm at Lincoln High.', GOMEZ);
+    const later = mail('pp2', 'Debate tournament', '2026-12-09T10:00', 'The December 12 debate tournament has been postponed to Saturday, January 9 from 8 am to 4 pm.', GOMEZ);
+    eq(when((await readInTurn([first, later])).box.events), [['2027-01-09', '08:00']]);
+  });
+  await test('rules: a comma joins days only in a list that ends with "and", and a forwarded email dated after the forward counts from the forward', async () => {
+    eq(M.datesFor('No practice Monday, Tuesday is the game at 6.', '2026-12-07', 'md', 0), ['2026-12-07']);
+    eq(M.datesFor('Practice is Monday, Wednesday and Friday at 4 pm.', '2026-12-07'), ['2026-12-07', '2026-12-09', '2026-12-11']);
+    const ahead = mail('fd1', 'Fwd: Rehearsal', '2026-12-09T19:00',
+      'FYI\n\n---------- Forwarded message ---------\nFrom: Mr. Tan <tan@school.org>\nDate: Mon, Dec 14, 2026 at 4:00 PM\nSubject: Rehearsal\n\nOrchestra rehearsal is tomorrow from 3:30 to 5 pm.', from('Dad', 'dad@home.org'));
+    eq(when(await rules([ahead])), [['2026-12-10', '15:30']]);
+  });
+
+  // Found in review of the fixes above.
+  await test('Regression: the sender\'s own line that starts with "On" is not taken for the line above a quoted email (M1)', async () => {
+    const OWN = 'On Thursday, practice starts at 4 pm sharp in the gym.';
+    const WROTE = 'On Mon, Dec 7, 2026 at 8:00 AM Coach Lee <lee@school.org> wrote:';
+    for (const [id, text] of [
+      ['on1', `Hi all,\nPractice is moved to Thursday this week.\n${OWN}\n\n${WROTE}\n> Practice is Tuesday at 4 pm.`],
+      ['on2', `${OWN}\n${WROTE}\n> Practice is Tuesday at 4 pm.`],
+      ['on3', `${OWN}\n\n${WROTE}\n\nPractice is Tuesday at 4 pm in the gym.`],
+      ['on4', `${OWN}\nCoach Lee <lee@school.org> wrote:\n> Practice is Tuesday at 4 pm.`]
+    ]) {
+      eq(when((await readInTurn([mail(id, 'Re: Practice', '2026-12-08T09:00', text)])).box.events), [['2026-12-10', '16:00']], id);
+    }
+  });
+  await test('Regression: a reply that answers between quoted lines keeps its event (M1, M8)', async () => {
+    // Without the quoted line between them the two sentences are not one quote in the email.
+    const inline = mail('in1', 'Re: Practice', '2026-12-09T09:00', '> When is practice this week?\nPractice is Thursday.\n> What time?\nIt starts at 4 pm in the gym.');
+    eq((await rules([inline])).map((e) => [e.mail.date, e.mail.startTime, e.mail.quote]), [['2026-12-10', '', 'Practice is Thursday.']]);
+  });
+  await test('Regression: a cancellation that says when practice starts again leaves that day\'s practice alone (M2, M3)', async () => {
+    const both = mail('rs1', 'Basketball', '2026-12-07T08:00', 'Practice is Friday, December 11 at 3:30 pm. Practice is Monday, December 14 at 3:30 pm.');
+    for (const text of ['No practice until Monday.', 'No practice this week, back on Monday.', 'There is no practice before Monday, December 14.',
+      'No practice the rest of this week, practice resumes Monday.']) {
+      const { box, last } = await readInTurn([both, mail('rs2', 'Basketball', '2026-12-09T08:00', text)]);
+      eq([last.removed, when(box.events)], [0, [['2026-12-11', '15:30'], ['2026-12-14', '15:30']]], text);
+    }
+    // The day it does call off is still read.
+    const { box } = await readInTurn([both, mail('rs3', 'Basketball', '2026-12-09T08:00', 'No practice Friday, back on Monday.')]);
+    eq(when(box.events), [['2026-12-14', '15:30']]);
+  });
+  await test('Regression: a cancellation that gives a time removes the event at that time (M2)', async () => {
+    const two = mail('jv1', 'Practice', '2026-12-07T08:00', 'JV practice is Friday at 3:30 pm. Varsity practice is Friday at 5:30 pm.');
+    const off = mail('jv2', 'Practice', '2026-12-09T08:00', 'Varsity practice at 5:30 pm on Friday is cancelled.');
+    const { box, last } = await readInTurn([two, off]);
+    eq([last.removed, when(box.events)], [1, [['2026-12-11', '15:30']]]);
+  });
+  await test('Regression: a cancellation removes the kind its own words name, not another its sentence goes on to mention (M2)', async () => {
+    const both = mail('kn1', 'This week', '2026-12-07T08:00', 'The game is Thursday at 7 pm. Practice is Thursday at 3:30 pm.');
+    for (const text of ["Thursday's practice is cancelled and the game is still on.", 'No practice Thursday and the game is still on.',
+      "Thursday's practice is cancelled, so come to the game instead.", "We cancelled Thursday's practice and the game is still on."]) {
+      const { box, last } = await readInTurn([both, mail('kn2', 'This week', '2026-12-08T08:00', text)], DEC7);
+      eq([last.removed, box.events.map((e) => [e.mail.kind, e.mail.startTime])], [1, [['game', '19:00']]], text);
+    }
+    // Nor does the other event's time move the cancellation onto it.
+    const mixed = mail('kn3', 'Practice', '2026-12-07T08:00', 'Practice is Friday at 3:30 pm. The game is Friday at 5:30 pm.');
+    const { box } = await readInTurn([mixed, mail('kn4', 'Practice', '2026-12-09T08:00', "Friday's practice is cancelled and the 5:30 game is on.")]);
+    eq(box.events.map((e) => [e.mail.kind, e.mail.startTime]), [['game', '17:30']]);
+  });
+  await test('Regression: a cancellation joined by "and" or "while" to news of another day calls off its own day (M3)', async () => {
+    const week = mail('aw1', 'Volleyball', '2026-12-07T06:30', 'Volleyball practice is Thursday, December 10 at 3:30 pm. Our game against Westview is Saturday, December 12 at 1 pm.');
+    for (const text of ["Thursday's practice is cancelled and Saturday's game is still on.", "Thursday's practice is cancelled while Saturday's game is still on.",
+      `Thursday's practice is cancelled, and Saturday${String.fromCharCode(0x2019)}s game is still on.`]) {
+      eq(M.dateIn(text, '2026-12-09', 'md', text.indexOf('cancelled')), '2026-12-10', text);
+      const { box, last } = await readInTurn([week, mail('aw2', 'Volleyball', '2026-12-09T06:30', text)]);
+      eq([last.removed, box.events.map((e) => [e.mail.kind, e.mail.date, e.mail.startTime])], [1, [['game', '2026-12-12', '13:00']]], text);
+    }
+    // A day after the word is still the one called off when none comes before it.
+    for (const text of ["We have cancelled tomorrow's practice.", "We cancelled Thursday's practice and Saturday's game is still on."]) {
+      eq(M.dateIn(text, '2026-12-09', 'md', text.indexOf('cancelled')), '2026-12-10', text);
+    }
+  });
+}
+
 // --------------------------------------------------------------- summary
 const failed = results.filter((r) => !r.ok);
 log(`\n${results.length - failed.length} of ${results.length} passed${failed.length ? `; ${failed.length} failed` : ''}.`);
