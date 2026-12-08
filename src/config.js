@@ -56,7 +56,7 @@ export const CONFIG = {
   // website asks the extension in the same browser for the events it found in
   // email (src/panel/mailbridge.js). Empty: the website does not ask. An
   // unpacked copy has a different ID on every computer.
-  extensionId: 'famiefaacigiakfkdaogbmmgcjgpgjen',
+  extensionId: 'jcbnlbkggfcnpmflfpffndbljjcfpldd',
 
   // Shown on the privacy policy and terms pages. Fill these in before launch;
   // the pages say so plainly while they are empty.
