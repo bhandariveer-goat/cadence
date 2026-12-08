@@ -71,6 +71,17 @@ The server tests stub the network, so nothing leaves the computer. The
 end-to-end tests use the real app with no stubs and leave its saved data as
 they found it.
 
+## One example of each kind of test
+
+| Kind | Test (its name as it prints) | File | Why it is that kind |
+| --- | --- | --- | --- |
+| Black-box | "a weekly class repeats on its days until the horizon" | `scripts/logic_test.js` | A calendar file goes in and dates come out; nothing about the code inside is used |
+| White-box | "a gap shorter than the shortest session is dropped" | `scripts/logic_test.js` | Written from reading `freeSlots`, to reach the branch that throws a short gap away |
+| Adversarial | "markup in assignments, courses, activities, events and the name is shown as text on every tab" | `scripts/e2e_test.js` | Puts hostile HTML in every field and checks that none of it becomes part of the page |
+| Unit | "minutes read as a person would say them" | `scripts/logic_test.js` | One function, `fmtMinutes`, on its own |
+| Subsystem | "one reminder for each coming block, five minutes before it starts" | `scripts/worker_test.js` | The whole background worker, with only Chrome stood in for |
+| Integration | "Regression: work deleted or dismissed in Canvas leaves the plan, and work the student touched stays" | `scripts/canvas_sync_test.js` | The real panel in a frame: its Canvas client, sync, saved plan and planner working together, with only Canvas stood in for |
+
 ## Bugs the tests found, now fixed
 
 Each one has a test named "Regression: ..." that failed before the fix and
