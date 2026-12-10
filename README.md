@@ -11,6 +11,69 @@ It runs in two places from the same code:
 - **A website.** The same planner on a wider canvas, with the assistant docked
   beside it.
 
+## What it does
+
+- **Reads what is due** from Canvas (inside Canvas with the student's own login, or
+  from a calendar link), and what is already booked from Google, Outlook, iCloud,
+  calendar files and, only on the student's computer, from email.
+- **Plans the time** to do each assignment before it is due, around school, sleep,
+  events and the student's activities (practice, clubs, a job), and says plainly when
+  something will not fit.
+- **Rebuilds the week from a sentence** ("I'm tired, an hour tonight"), shows exactly
+  what changed, and can undo it.
+- **Keeps people accountable** with check-ins, partners and clubs (Crew).
+- **Keeps privacy checkable**: a script proves each promise on the privacy page against
+  the code.
+
+## Get started (for a new engineer)
+
+You need **Python 3** and **Google Chrome**. There is no Node, no package manager and no
+build step: the code is plain ES modules.
+
+```bash
+git clone git@github.com:bhandariveer-goat/cadence.git && cd cadence
+python3 scripts/devserver.py --mock      # then open http://localhost:8123/demo
+python3 scripts/coverage.py --check      # every test page, in headless Chrome
+python3 scripts/prelaunch_check.py       # launch checks: promises, links, style, secrets
+```
+
+Then read, in this order:
+
+1. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): the shape of the system, the plan's
+   data, and one change followed end to end (15 minutes).
+2. The design doc for the part you will touch (below).
+3. The header comment of each file you open: every file starts with what it is for, and
+   every function has a comment saying what it does.
+4. [TESTING.md](TESTING.md): how to run one test page, and add a test.
+
+Before you commit: run the tests and the launch check (a pre-commit hook does both:
+`cp scripts/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit`). After
+changing the privacy-relevant surface (what is stored or what talks to what), read
+[docs/design/PRIVACY_AND_CLAIMS.md](docs/design/PRIVACY_AND_CLAIMS.md).
+
+## Documentation
+
+| Layer | Document |
+| --- | --- |
+| **Architecture** | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| **Design docs** (how each subsystem works, and where it differs from the intent) | |
+| The planner: estimates, ranking, scheduling, evenings | [docs/design/PLANNER.md](docs/design/PLANNER.md) |
+| Saving and syncing to the account | [docs/design/STATE_AND_SYNC.md](docs/design/STATE_AND_SYNC.md) |
+| The assistant | [docs/design/ASSISTANT.md](docs/design/ASSISTANT.md) |
+| The Chrome extension and Canvas | [docs/design/EXTENSION_AND_CANVAS.md](docs/design/EXTENSION_AND_CANVAS.md) |
+| Calendars and other sources, Google Calendar writing | [docs/design/INTEGRATIONS.md](docs/design/INTEGRATIONS.md) |
+| Events found in email | [docs/EMAIL_EVENTS_SPEC.md](docs/EMAIL_EVENTS_SPEC.md) |
+| The database and its rules | [docs/design/DATABASE.md](docs/design/DATABASE.md) |
+| Keeping the privacy promises true | [docs/design/PRIVACY_AND_CLAIMS.md](docs/design/PRIVACY_AND_CLAIMS.md), [CLAIMS.md](CLAIMS.md) |
+| **UI and interaction specification** | [docs/ui/UI_SPEC.md](docs/ui/UI_SPEC.md) |
+| Visual design system (colour, type, spacing, dark mode) | [DESIGN.md](DESIGN.md) |
+| First-run experience and how it is measured | [docs/VALUE_PROPOSITION_AND_FTUE.md](docs/VALUE_PROPOSITION_AND_FTUE.md) |
+| **Features not built yet** | [docs/proposals/](docs/proposals/README.md) |
+| **Tests and coverage** | [TESTING.md](TESTING.md), [COVERAGE.md](COVERAGE.md) |
+| **Operating it** | [LAUNCH.md](LAUNCH.md) (domain, Supabase, email, assistant), [STORE.md](STORE.md) (Chrome Web Store), [docs/GOOGLE_VERIFICATION.md](docs/GOOGLE_VERIFICATION.md) |
+
+The rest of this file is a reference for how the product behaves and is configured.
+
 ## Pages
 
 | Address | File | What it is |

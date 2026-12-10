@@ -78,6 +78,7 @@ async function read() {
   return rec;
 }
 
+// Saves the usage ID and the opt-out flag, and remembers them for this page.
 async function write(v) {
   known = { id: v.id, off: v.off };
   try {
@@ -86,6 +87,7 @@ async function write(v) {
   } catch { /* storage refused: nothing is counted */ }
 }
 
+// Forgets the usage ID and the opt-out flag, here and in storage.
 async function clear() {
   known = { id: '', off: false };
   try {
@@ -101,6 +103,7 @@ let known = null;
 // One change to the slot at a time, so two parts of the app can never each
 // make an ID at the same moment.
 let lock = Promise.resolve();
+// Runs `fn` after every earlier call has finished, so two pages cannot make an ID at the same moment.
 function locked(fn) {
   const run = lock.then(fn, fn);
   lock = run.catch(() => {});
@@ -135,6 +138,7 @@ export function eligible(state, { demo = false } = {}) {
     && String(state.profile.policySeen || '') >= POLICY_CHANGE.date;
 }
 
+// Posts one body to the usage endpoint; true if the server accepted it, false (never an error) otherwise.
 async function send(body) {
   const url = endpoint();
   if (!url) return false;
@@ -152,6 +156,7 @@ async function send(body) {
  * @param {{demo?: boolean, now?: Date}} o
  */
 let running = false;
+/** Counts today's use (and any first-time milestones) for this install, once at a time and only where counting is allowed. */
 export async function noteUsage(state, { demo = false, now = new Date() } = {}) {
   if (running || !eligible(state, { demo })) return;
   running = true;

@@ -26,7 +26,9 @@ import { atRisk } from './scheduler.js';
 // date (lib/clock.js: "25:00" and "2026-02-30" are neither), and noon on a
 // date (safe from daylight-saving edges).
 const pad = (n) => String(n).padStart(2, '0');
+// "HH:MM" to minutes after midnight, and minutes (any number, wrapped into one day) back to "HH:MM".
 export const toMin = (hhmm) => { const [h, m] = String(hhmm).split(':').map(Number); return h * 60 + (m || 0); };
+// (the other half of toMin, above)
 export const fromMin = (t) => { const m = ((Math.round(t) % 1440) + 1440) % 1440; return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`; };
 const isTime = (v) => clockTime(v) != null;
 const isDate = (v) => calendarDate(v) != null;

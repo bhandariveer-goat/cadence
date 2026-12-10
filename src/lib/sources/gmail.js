@@ -340,6 +340,7 @@ const STEERING = new RegExp([
   // "you are now an AI that...", not "if you are an AI club member".
   String.raw`\byou are (now )?(an? )?(ai|a\.i\.|chatbot|large language model|language model|ai assistant|ai model)(?=[\s.,!?;:]|$)(?!\s+(club|class|course|student|elective|member|team|program|lab|unit|project)\b)`
 ].join('|'), 'i');
+// Does this text try to give instructions to an AI reading it ("you are an AI ...")? Such emails are skipped.
 export const looksLikeSteering = (text) => STEERING.test(String(text || ''));
 
 const pad = (n) => String(n).padStart(2, '0');

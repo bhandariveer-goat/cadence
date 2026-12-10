@@ -205,6 +205,7 @@ export function pendingInvite() {
     return v;
   } catch { return null; }
 }
+// Forgets a saved invite link (after it was used or turned down).
 export function clearPendingInvite() { try { localStorage.removeItem(INVITE_SLOT); } catch { /* nothing to clear */ } }
 
 /** The link that invites someone, or null where this copy does not know its own address. */
@@ -413,6 +414,7 @@ export async function signInPassword(email, password, name) {
 // sign-in screen opens on "Sign in" rather than "Create an account". Only a
 // yes or no: no email or anything else about the account is kept for this.
 const HAD_ACCOUNT = 'cadence.had-account';
+// Has an account ever been made on this device? A yes or no, so the sign-in screen can offer to sign in instead of make one.
 export const hadAccount = () => { try { return localStorage.getItem(HAD_ACCOUNT) === '1'; } catch { return false; } };
 // Forgotten when the account is deleted, so the screen offers to make one again.
 export const forgetHadAccount = () => { try { localStorage.removeItem(HAD_ACCOUNT); } catch { /* nothing stored */ } };
@@ -1236,6 +1238,7 @@ export function pushSummary(res) {
     : 'Google Calendar already matches your plan';
 }
 
+/** Writes the opted-in blocks to Google Calendar (lib/sources/sources.js pushGoogle), records the outcome in the plan, and, unless `quiet`, says what changed or what went wrong. */
 export async function pushGoogleBlocks({ quiet = false } = {}) {
   const g = app.S.sources?.google;
   if (!g?.enabled || !g.push) return null;
@@ -1408,6 +1411,7 @@ export async function undoMailEvent(id) {
   return result;
 }
 
+// Is automatic sync on and due: has it been longer than the interval since the sources were last read?
 export const sourcesStale = () => {
   const { enabled, everyMinutes, lastRun } = app.S.autoSync || {};
   if (!enabled) return false;

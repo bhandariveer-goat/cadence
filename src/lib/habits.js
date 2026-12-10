@@ -74,7 +74,9 @@ const toMin = (hhmm) => { const [h, m] = String(hhmm).split(':').map(Number); re
 // for (its days, if fixed), and how long each time lasts (at least 15
 // minutes for a fixed one, 10 for a flexible one).
 export const isFixed = (c) => c.schedule?.mode === 'fixed';
+// How many times a week a commitment should happen: its days if fixed, else its weekly target (at least 1).
 export const targetSessions = (c) => (isFixed(c) ? (c.schedule.days || []).length : Math.max(1, c.target?.sessions || 1));
+// How long one session lasts: the scheduled time if fixed (at least 15 minutes), else the target (at least 10, 30 if none is set).
 export const sessionMinutes = (c) => (isFixed(c) ? Math.max(15, toMin(c.schedule.end) - toMin(c.schedule.start)) : Math.max(10, c.target?.minutes || 30));
 
 /** Weeks start on Monday — that's how a school week feels. */
@@ -101,6 +103,7 @@ export function weekProgress(c, checkins, date = new Date()) {
   };
 }
 
+// Has this commitment been checked in on, on `date`?
 export const checkedInOn = (c, checkins, date = new Date()) =>
   checkins.some((k) => k.commitmentId === c.id && k.date === dateKey(date));
 

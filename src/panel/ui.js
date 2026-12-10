@@ -6,7 +6,9 @@ import { fmtTime, fmtClock, fmtDay, startOfDay, atTime, clamp, escapeHtml, DAY, 
 export const esc = escapeHtml;
 
 /** Layout tiers: phone/extension panel < 768 <= desktop < 1180 <= wide (side pane). */
+// Is the window at least 768px wide?
 export const isDesktop = () => matchMedia('(min-width: 768px)').matches;
+// Is the window at least 1180px wide, wide enough for the assistant beside the planner?
 export const isWide = () => matchMedia('(min-width: 1180px)').matches;
 // The first element matching `sel`.
 export const $ = (sel, root = document) => root.querySelector(sel);
@@ -135,6 +137,7 @@ export const colorFor = () => 'var(--k-work)';
  * The browser's own <dialog> keeps focus inside and hands it back on close.
  */
 const FIELDS = 'input:not([type=hidden]), select, textarea, .choices, .feel, .stepper, .days, .tiles';
+/** Opens the shared <dialog> sheet with `html` and resolves with its form data when a button answers it (null when dismissed). One at a time: a second request waits for the first. */
 export function sheet(html, opts = {}) {
   const dlg = $('#sheet');
   // One at a time. A sheet asked for while another is open (the assistant's
@@ -281,6 +284,7 @@ export function installFieldHelpers() {
  * change), and clears it again after a while.
  */
 let flashTimer = null;
+/** Puts `text` on the element `id` for `ms` milliseconds, after the view has been redrawn. */
 export function flash(id, text, ms = 10000) {
   clearTimeout(flashTimer);
   // After the view has been redrawn, so the line that gets the text is the
@@ -300,6 +304,7 @@ export function flash(id, text, ms = 10000) {
  */
 let toastTimer = null;
 let toastStale = null;
+/** Shows a short message at the bottom, with an optional button (Undo and the like). It goes by itself after a few seconds, or when the plan is edited if the action is "until edited". */
 export function toast(msg, action) {
   const t = $('#toast');
   // Emptied when it goes, so a button that is no longer shown cannot be pressed.
@@ -335,6 +340,7 @@ export const TIMES = (() => {
 
 // "HH:MM" to minutes after midnight, and back again.
 export const toMin = (hhmm) => { const [h, m] = String(hhmm).split(':').map(Number); return h * 60 + (m || 0); };
+// (the other half of toMin, above)
 export const fromMin = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
 // A time `mins` later (or earlier), kept inside the same day.
 export const shift = (hhmm, mins) => fromMin(clamp(toMin(hhmm) + mins, 0, 23 * 60 + 59));

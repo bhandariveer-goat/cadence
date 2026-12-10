@@ -17,6 +17,7 @@ export function useBucket(name) {
 }
 // Which saved plan is in use, and the storage key it is kept under.
 export const currentBucket = () => (KEY === KEYS.demo ? 'demo' : 'real');
+// The storage key of the plan in use (the real plan or the demo).
 export const stateKey = () => KEY;
 
 // The shape of a saved plan, as a number. A plan carries the number of the

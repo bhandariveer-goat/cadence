@@ -113,6 +113,7 @@ export const CHANGES = {
   }
 };
 
+/** The planner's answer after one of the page's changes ("a busy hour", "a new assignment"), worked out on a copy with the clock held at the example's moment. */
 export function change(state, key) {
   return atMoment(NOW, () => {
     const after = structuredClone(state);
@@ -125,6 +126,7 @@ export function change(state, key) {
 /** The hours work may go into on a day of the story (0 is Monday). */
 export const freeHours = (state, dayOffset) => atMoment(NOW, () => workWindows(state, at(dayOffset, 12)));
 
+// Noon of the example's day `dayOffset` days from its first day.
 export const storyDay = (dayOffset) => at(dayOffset, 12);
 
 // ------------------------------------------------------------------ words

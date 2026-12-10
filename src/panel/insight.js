@@ -174,6 +174,7 @@ function landedOn(el) {
   return codeName(`${el.tagName.toLowerCase()}${cls ? `.${cls}` : ''}`);
 }
 
+// A press anywhere: records which named control it was, or a press on something that is not a control.
 function onPress(ev) {
   const el = ev.target instanceof Element ? ev.target : null;
   if (!el) return;
@@ -195,6 +196,7 @@ function onPress(ev) {
   } else rage = { el: target, t: now, n: 1 };
 }
 
+// A key press only marks the visit as active; what was typed is never read.
 function onKey() {
   touch();
 }
@@ -204,12 +206,14 @@ function onKey() {
 // submit event arrives.
 const signinForm = (el) => !!el?.closest?.('form[data-form^="signin"]');
 
+// Typing in a field counts as use, and in a sign-up form counts as "started" once.
 function onInput(ev) {
   touch();
   // Typing in a field, not ticking the agreement box.
   if (signinForm(ev.target) && ev.target.matches('input:not([type="checkbox"]), textarea')) countStep('signin:started', { demo });
 }
 
+// Sending a sign-up form counts as "submitted".
 function onSubmit(ev) {
   if (signinForm(ev.target)) countStep('signin:submitted', { demo });
 }
@@ -232,6 +236,7 @@ function errorName(err, file, line) {
   return codeName(`${kind}${where ? `:${where}` : ''}`);
 }
 
+// A script error of Cadence's own: its kind and place in the code are kept, never the message.
 function onError(ev) {
   // The browser's own notes (a resize loop, a blocked extension) carry no error or file of Cadence's.
   if (!ev.error && !ev.filename) return;
@@ -239,6 +244,7 @@ function onError(ev) {
   keep('error', errorName(ev.error, ev.filename, ev.lineno), { value: Math.round(performance.now()) });
 }
 
+// A promise that failed with no handler: recorded by kind only.
 function onRejection(ev) {
   if (errors++ >= MAX_ERRORS) return;
   const reason = ev.reason;
@@ -264,6 +270,7 @@ export function requestName(input) {
   return '';
 }
 
+// Wraps fetch once, to time Cadence's own requests by name (never their address or content).
 function timeRequests() {
   const original = window.fetch;
   if (typeof original !== 'function' || original.cadenceTimed) return;
@@ -291,6 +298,7 @@ function onHidden() {
   if (document.visibilityState === 'hidden') { credit(); mark = 0; flush(); } else { mark = lastInput = performance.now(); }
 }
 
+// The page is being left: closes the visit with how long it was used, and sends what is left.
 function onLeave() {
   leave();
   if (visitStarted) keep('session', 'end', { value: Math.min(used, LONGEST) });

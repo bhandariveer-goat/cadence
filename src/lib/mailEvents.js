@@ -910,6 +910,7 @@ const sameReading = (a, b) => a.mail.messageId === b.mail.messageId && a.mail.da
 const cancels = (c, e) => c.mail.kind === 'cancelled' && e.mail.kind !== 'cancelled'
   && sameSender(c, e) && sameTitle(c, e) && c.mail.date === e.mail.date && kindCancelled(c, e);
 
+/** Does cancellation `c` mean event `e`'s kind? A cancellation found by the rules names what it cancels ("practice"); one that names nothing, or came from the model, applies to any kind. */
 function kindCancelled(c, e) {
   if (e.mail.engine !== 'rules') return true;
   const named = kindsCancelled(c.mail.quote);

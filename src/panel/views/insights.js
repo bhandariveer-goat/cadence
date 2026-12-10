@@ -52,6 +52,7 @@ export function openInsights() {
   if (state.status === 'idle' || state.status === 'signin' || state.status === 'failed') load();
 }
 
+// Asks the database for the totals (insights()), or shows the sign-in prompt when this is not a signed-in account.
 async function load() {
   if (!app.cloud?.signedIn || app.S?.account?.mode !== 'cloud') {
     state.status = 'signin';
@@ -116,6 +117,7 @@ const section = (title, lead, body) => `<section class="ix-section">
   ${lead ? `<p class="m ix-lead">${esc(lead)}</p>` : ''}
   <div class="card">${body}</div></section>`;
 
+// Turns the totals the database returned into the report the page draws.
 function report(d) {
   const o = d.overview || {};
   const signup = d.signup || [];

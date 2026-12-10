@@ -13,6 +13,7 @@ import { ART } from './parts.js';
 // supabase/schema.sql): times a week as a whole number from 1 to 7, whatever
 // was stored, and a big day only when it has a name and a real date.
 export const weeklySessions = (cm) => (typeof cm?.sessions === 'number' && Number.isFinite(cm.sessions) ? Math.min(7, Math.max(1, Math.round(cm.sessions))) : 1);
+// The club's big day as { label, date }, or null unless it has a text label and a YYYY-MM-DD date.
 export function clubEvent(cm) {
   const e = cm?.event;
   if (!e || typeof e !== 'object' || typeof e.label !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(String(e.date || ''))) return null;
