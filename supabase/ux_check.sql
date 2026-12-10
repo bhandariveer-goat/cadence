@@ -161,6 +161,17 @@ begin
         count(distinct install_id) filter (where day >= current_date - 29) as active_30_days
       from usage_events where event = 'active') q),
 
+    -- How many accounts there are: counts only, and not tied to the anonymous
+    -- installs above (those carry a random ID that is not an account).
+    'accounts', (select to_jsonb(q) from (
+      select count(*)::integer as total,
+        count(*) filter (where not coalesce(is_anonymous, false))::integer as with_email,
+        count(*) filter (where coalesce(is_anonymous, false))::integer as name_only,
+        count(*) filter (where created_at >= now() - interval '7 days')::integer as made_7_days,
+        count(*) filter (where created_at >= since)::integer as made_in_period,
+        (select count(*) from planner_state)::integer as with_saved_plan
+      from auth.users) q),
+
     'daily', (select coalesce(jsonb_agg(to_jsonb(q) order by q.day), '[]'::jsonb) from (
       select g.day::date as day,
         (select count(distinct u.install_id) from usage_events u where u.event = 'active' and u.day = g.day::date) as active
@@ -325,6 +336,8 @@ end $$;
   r1 := insights(30);
   if (insights(500)->>'days')::int <> 180 or (insights(0)->>'days')::int <> 1 then raise exception 'FAIL insights range is not clamped'; end if;
   if jsonb_array_length(r1->'daily') <> 30 then raise exception 'FAIL insights daily rows: %', jsonb_array_length(r1->'daily'); end if;
+  if (r1->'accounts'->>'total')::int <> (select count(*) from auth.users) or (r1->'accounts'->>'with_email')::int + (r1->'accounts'->>'name_only')::int <> (r1->'accounts'->>'total')::int
+     or r1->'accounts' ? 'email' or r1->'accounts' ? 'id' then raise exception 'FAIL insights accounts are not plain counts: %', r1->'accounts'; end if;
 
   insert into usage_events (install_id, day, event) values (u1, current_date - 10, 'active'), (u1, current_date - 9, 'active'), (u2, current_date - 10, 'active'), (u3, current_date, 'active');
   insert into funnel_counts (name, count) values ('signin:shown', 5) on conflict (day, name) do update set count = funnel_counts.count + 5;

@@ -126,8 +126,11 @@ function report(d) {
   const early = d.early_errors || {};
   const visits = d.visits || {};
   const st = d.setup_time || {};
+  const acc = d.accounts;
 
   return `
+    ${acc ? section('Accounts', 'People who have signed up: counts only. These are not the installs below, which are anonymous and carry no account. A name-only account is one kept in a browser, including the hidden ones made for using the assistant.',
+      `<div class="ix-stats">${stat('Accounts', fmt(acc.total))}${stat('With an email', fmt(acc.with_email))}${stat('Name only', fmt(acc.name_only))}${stat('Made in 7 days', fmt(acc.made_7_days))}${stat(`Made in ${d.days} days`, fmt(acc.made_in_period))}${stat('With a saved plan', fmt(acc.with_saved_plan))}</div>`) : ''}
     <div class="ix-stats">${stat('Installs, ever', fmt(o.installs))}${stat('Active today', fmt(o.active_today))}${stat('Active in 7 days', fmt(o.active_7_days))}${stat('Active in 30 days', fmt(o.active_30_days))}</div>
 
     ${section('Opened Cadence each day', `Installs that used the app on each of the last ${d.days} days.`, daily(d.daily || []))}

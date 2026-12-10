@@ -554,7 +554,7 @@ USAGE_KINDS = ['screen', 'click', 'dead_click', 'rage_click', 'step', 'error', '
 USAGE_STEPS = ['signin:shown', 'signin:started', 'signin:submitted', 'signin:done']
 USAGE_NAME = "/^[a-z0-9][a-z0-9_.:-]{0,79}$/"
 # What insights() may return, key by key (supabase/ux_check.sql checks the same list on a real database).
-INSIGHT_KEYS = ['days', 'overview', 'daily', 'retention', 'signup', 'setup', 'setup_time', 'tour', 'tour_skips', 'screens', 'most_pressed', 'least_pressed', 'dead_clicks', 'rage_clicks', 'errors', 'early_errors', 'speed', 'value', 'visits', 'stops']
+INSIGHT_KEYS = ['days', 'overview', 'accounts', 'daily', 'retention', 'signup', 'setup', 'setup_time', 'tour', 'tour_skips', 'screens', 'most_pressed', 'least_pressed', 'dead_clicks', 'rage_clicks', 'errors', 'early_errors', 'speed', 'value', 'visits', 'stops']
 # The only bodies lib/metrics.js sends, with spaces taken out.
 USAGE_BODIES = {'id:rec.id,event', "id:rec.id,event:'forget'", 'id,session:visit,events:batch', 'steps:[name]'}
 # The sheets about email, whose heading carries data-about="email" so insight.js records nothing while one is open.

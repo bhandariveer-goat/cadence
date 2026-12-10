@@ -75,6 +75,8 @@ insights_checks = r"""
   r1 := insights(30);
   if (insights(500)->>'days')::int <> 180 or (insights(0)->>'days')::int <> 1 then raise exception 'FAIL insights range is not clamped'; end if;
   if jsonb_array_length(r1->'daily') <> 30 then raise exception 'FAIL insights daily rows: %', jsonb_array_length(r1->'daily'); end if;
+  if (r1->'accounts'->>'total')::int <> (select count(*) from auth.users) or (r1->'accounts'->>'with_email')::int + (r1->'accounts'->>'name_only')::int <> (r1->'accounts'->>'total')::int
+     or r1->'accounts' ? 'email' or r1->'accounts' ? 'id' then raise exception 'FAIL insights accounts are not plain counts: %', r1->'accounts'; end if;
 
   insert into usage_events (install_id, day, event) values (u1, current_date - 10, 'active'), (u1, current_date - 9, 'active'), (u2, current_date - 10, 'active'), (u3, current_date, 'active');
   insert into funnel_counts (name, count) values ('signin:shown', 5) on conflict (day, name) do update set count = funnel_counts.count + 5;
