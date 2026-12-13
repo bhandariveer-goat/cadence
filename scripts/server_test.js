@@ -33,8 +33,8 @@ window.fetch = async (input, init = {}) => {
   calls.push(call);
   return route(call);
 };
-// Long timers (the functions' 8 and 9 second limits) run in a few milliseconds,
-// so a test of "the other side never answers" does not take nine seconds.
+// Long timers (the functions' limits of several seconds) run in a few
+// milliseconds, so a test of "the other side never answers" is quick.
 const realSetTimeout = window.setTimeout.bind(window);
 window.setTimeout = (fn, ms, ...a) => realSetTimeout(fn, ms >= 5000 ? 20 : ms, ...a);
 const hang = (call) => new Promise((_, reject) => call.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))));
@@ -493,7 +493,7 @@ await test('Regression: Supabase being down or busy is not "your session ended"'
   route = (call) => (call.url === `${SB}/auth/v1/user` ? new Response('{}', { status: 403 }) : geminiOk());
   eq((await ask(HELLO)).status, 401, 'a token Supabase refuses still means signing in again');
 });
-await test('Regression: a sign-in check that never answers gives up instead of using the whole ten seconds', async () => {
+await test('Regression: a sign-in check that never answers gives up instead of using the whole request\'s time', async () => {
   setEnv(KEYS);
   calls.length = 0;
   route = (call) => (call.url === `${SB}/auth/v1/user` ? hang(call) : geminiOk());
@@ -575,7 +575,7 @@ await test('Regression: with Groq, an answer cut off at its length limit is not 
     eq(refunds(), ['tk-q']);
   } finally { CONFIG.assistant = assistant; }
 });
-await test('with Claude: gives up before the host\'s ten seconds when Claude never answers', async () => {
+await test('with Claude: gives up at its own deadline when Claude never answers', async () => {
   // Regression: the Claude path had no time limit of its own, so a slow
   // answer ran into Netlify's limit, the student got the host's error page,
   // and the question was never given back.

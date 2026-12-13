@@ -165,7 +165,7 @@ export function offlineOutline(task, guide = {}) {
 
 /** Ask Cadence's server for an outline. Throws with the server's reason when it says no. */
 export async function requestOutline(endpoint, getToken, assignment) {
-  // Cadence's server answers within ten seconds; twenty allows for the way there.
+  // Cadence's server answers within eighteen seconds; twenty allows for the way there.
   const { res, data } = await fetchJsonWithin(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${await getToken()}` },

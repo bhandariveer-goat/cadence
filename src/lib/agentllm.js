@@ -399,7 +399,7 @@ export const directTransport = (apiKey) => async (messages) => (await ask(API_UR
  * as `remaining` and is never sent back.
  */
 export const proxyTransport = (endpoint, getToken) => async (messages) => {
-  // The server answers within ten seconds; twenty allows for the way there.
+  // The server answers within eighteen seconds; twenty allows for the way there.
   const { res, data } = await ask(endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${await getToken()}` },

@@ -67,11 +67,12 @@ const CORS = {
 // A JSON reply that is never cached.
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
-// Netlify ends a function at ten seconds and sends the browser its own error
-// page, with nothing given back. So the whole request has nine: the database's
-// calls each get a short limit of their own, the model gets what is left less
-// a little, and that little is for giving the question back if the model fails.
-const BUDGET_MS = 9000;
+// The browser gives up after twenty seconds (lib/agentllm.js proxyTransport),
+// well inside Netlify's limit of sixty. So the whole request has eighteen: the
+// database's calls each get a short limit of their own, the model gets what is
+// left less a little, and that little is for giving the question back if the
+// model fails.
+const BUDGET_MS = 18000;
 const DB_MS = 2000;
 const REFUND_MS = 700;
 
@@ -91,7 +92,7 @@ async function dbCall(ms, url, init) {
   }
 }
 
-/** How long a model may take: what is left of the request's nine seconds,
+/** How long a model may take: what is left of the request's eighteen seconds,
     less time to give the question back if it fails, and at least a second. */
 const modelTime = (deadline) => Math.max(1000, deadline - Date.now() - REFUND_MS - 100);
 
