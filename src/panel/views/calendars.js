@@ -9,7 +9,7 @@ import * as gmail from '../../lib/sources/gmail.js';
 import { CONFIG } from '../../config.js';
 import { fmtMinutes } from '../../lib/util.js';
 import { svg, I, esc, sheet, toast, ago, plural, copyFrom } from '../ui.js';
-import { forwardingPossible, forwarded, loadForwarding, turnOn, turnOff } from '../forwarding.js';
+import { forwardingPossible, forwarded, loadForwarding, turnOn, turnOff, confirmDone } from '../forwarding.js';
 
 /** The Calendars screen: one card per source (the Canvas feed, the Google,
     Outlook and iCloud links, and Google Calendar through the extension), then
@@ -142,9 +142,11 @@ function forwardCard(f) {
       <button class="btn small soft" data-act="forward-copy" data-text="${esc(f.address)}">Copy address</button>
     </div>
     ${f.confirmLink ? `<div class="card good small mt3"><b>Gmail asks you to confirm forwarding.</b><br>Press the button, then press Confirm on Google's page. After that, in Gmail's forwarding settings, choose what to forward.
-      <div class="mt2"><a class="btn small primary" href="${esc(f.confirmLink)}" target="_blank" rel="noopener noreferrer">Confirm in Gmail</a></div></div>` : ''}
+      <div class="row mt2 gap2 wrap"><a class="btn small primary" href="${esc(f.confirmLink)}" target="_blank" rel="noopener noreferrer">Confirm in Gmail</a>
+        <button class="btn small soft" data-act="forward-confirmed">I confirmed it</button></div></div>` : ''}
     ${f.confirmCode ? `<div class="card good small mt3"><b>Gmail sent a confirmation code: ${esc(f.confirmCode)}</b><br>Type it into Gmail's forwarding settings and press Verify to finish.
-      <div class="mt2"><button class="btn small soft" data-act="forward-copy" data-text="${esc(f.confirmCode)}">Copy code</button></div></div>` : ''}
+      <div class="row mt2 gap2 wrap"><button class="btn small soft" data-act="forward-copy" data-text="${esc(f.confirmCode)}">Copy code</button>
+        <button class="btn small soft" data-act="forward-confirmed">I confirmed it</button></div></div>` : ''}
     <details class="mt3"${f.lastMailAt ? '' : ' open'}><summary>How to forward from Gmail</summary>
       <ol class="small steps">
         <li>On a computer, open Gmail. Choose Settings, then See all settings, then Forwarding and POP/IMAP.</li>
@@ -620,6 +622,7 @@ export const actions = {
   },
   'forward-refresh': async () => { if (await loadForwarding()) toast(forwarded().error || 'Checked for new email.'); },
   'forward-copy': (el) => copyFrom(el, el.dataset.text || ''),
+  'forward-confirmed': () => confirmDone(),
   'forward-off': async () => {
     const res = await sheet(`<h2>Turn off email forwarding?</h2>
       <p>Your Cadence address stops working, and every event found in forwarded email is deleted. Remove the forwarding in your email settings too, or your email will try to send there.</p>

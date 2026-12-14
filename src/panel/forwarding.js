@@ -33,7 +33,7 @@ export function settle(rows) {
   return { events: kept.filter((e) => !hidden.has(e.id)), gone: all.map((e) => e.id).filter((id) => !shown.has(id) && !hidden.has(id)) };
 }
 
-const blank = () => ({ enabled: false, events: [], assignments: [], address: '', confirmCode: null, confirmLink: null, confirmAt: null, lastMailAt: null, lastSync: null, lastTry: null, error: null });
+const blank = () => ({ enabled: false, events: [], assignments: [], address: '', confirmCode: null, confirmLink: null, confirmAt: null, confirmDone: null, lastMailAt: null, lastSync: null, lastTry: null, error: null });
 
 /** This device's copy of forwarding: the address and what came to it. */
 export const forwarded = () => app.S?.sources?.forwarded || blank();
@@ -67,7 +67,11 @@ export async function loadForwarding() {
     events = settled.events;
     for (const id of settled.gone) app.cloud.rest('rpc/hide_forwarded_event', { method: 'POST', body: { p_id: id, p_hidden: true } }).catch(() => {});
   } catch (e) { error = e.offline ? null : 'Could not load the events from your forwarded email.'; }
-  const fresh = row.confirm_at && Date.now() - +new Date(row.confirm_at) < 2 * 86400000;
+  // Google never says a forwarding address was confirmed. The box is put away
+  // when the student says so, or once any later email has arrived.
+  const fresh = row.confirm_at && Date.now() - +new Date(row.confirm_at) < 2 * 86400000
+    && !(row.last_mail_at && +new Date(row.last_mail_at) > +new Date(row.confirm_at))
+    && forwarded().confirmDone !== row.confirm_at;
   await save((f) => {
     Object.assign(f, {
       enabled: true, events, error,
@@ -87,6 +91,9 @@ export async function turnOn() {
   await app.cloud.rest('rpc/start_mail_forwarding', { method: 'POST', body: { p_tz: timeZone() } });
   await loadForwarding();
 }
+
+/** "I confirmed it": put the confirmation box away on this device. A new confirmation shows again. */
+export const confirmDone = () => save((f) => { Object.assign(f, { confirmDone: f.confirmAt, confirmCode: null, confirmLink: null }); });
 
 /** Turn forwarding off: the address and every event found through it are deleted. */
 export async function turnOff() {

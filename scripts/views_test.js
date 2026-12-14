@@ -233,6 +233,17 @@ await test('forwarding: an account turns it on, sees its address, Gmail\'s code 
   cloud.rest = ((rest) => async (path, o) => (path.startsWith('mail_inboxes') ? [{ token: '3f9a0c1b2d4e', confirm_code: 'https://evil.test/mail/vf-1234567890', confirm_at: new Date().toISOString() }] : rest(path, o)))(cloud.rest);
   await Fwd.loadForwarding();
   ok(!Calendars.viewCalendars().includes('evil.test'), 'no other link is ever shown');
+  // "I confirmed it" puts the box away and it stays away; a later email does too.
+  const at = new Date().toISOString();
+  const answer = (row) => { cloud.rest = ((rest) => async (path, o) => (path.startsWith('mail_inboxes') ? [row] : rest(path, o)))(cloud.rest); };
+  answer({ token: '3f9a0c1b2d4e', confirm_code: link, confirm_at: at, last_mail_at: at });
+  await Fwd.loadForwarding();
+  await Calendars.actions['forward-confirmed']();
+  await Fwd.loadForwarding();
+  ok(!Calendars.viewCalendars().includes('Confirm in Gmail'), 'put away, and stays away');
+  answer({ token: '3f9a0c1b2d4e', confirm_code: link, confirm_at: new Date(Date.now() - 1000).toISOString(), last_mail_at: new Date().toISOString() });
+  await Fwd.loadForwarding();
+  ok(!Calendars.viewCalendars().includes('Confirm in Gmail'), 'gone once a later email came');
   html = Calendars.viewCalendars();
   noEvil(html, 'the forwarding card');
 });
