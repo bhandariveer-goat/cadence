@@ -1368,6 +1368,9 @@ HOST = re.compile(r'https://[a-z0-9.-]+\.[a-z]{2,}')
 OWN_SITE = 'the site itself (site.domain in src/config.js)'
 
 
+LINK_ONLY = {'https://chromewebstore.google.com'}
+
+
 def surface(root):
     """Everything Cadence stores or talks to, as sorted lists that are easy to compare and to read in a diff."""
     keys, hosts = set(), set()
@@ -1375,6 +1378,10 @@ def surface(root):
         t = code(root, rel)
         keys |= set(STORAGE_KEY.findall(t))
         hosts |= set(HOST.findall(t))
+    # Pages that are only ever opened by a link the student presses, with no
+    # referrer, so nothing from Cadence goes with it: the extension's page on
+    # the Chrome Web Store. Every link to it must carry rel="noopener noreferrer".
+    hosts -= LINK_ONLY
     toml = read(root, 'netlify.toml')
     m = re.search(r'connect-src ([^;"]+)', toml)
     hosts |= {h for h in (m.group(1).split() if m else []) if h.startswith('https://')}

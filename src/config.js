@@ -83,7 +83,7 @@ export const CONFIG = {
     replyWithin: 'a week',
     // The extension's page on the Chrome Web Store, once it is published
     // (STORE.md). While empty, nothing offers to install it.
-    extensionUrl: '',
+    extensionUrl: 'https://chromewebstore.google.com/detail/jcbnlbkggfcnpmflfpffndbljjcfpldd',
     // Count visits that arrive from a labelled link (utm_source and friends):
     // one number per label per day, nothing about the visitor. Off unless you
     // turn it on, because the privacy page says "no tracking" while it is off

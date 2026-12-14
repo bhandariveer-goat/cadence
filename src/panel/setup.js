@@ -217,7 +217,7 @@ function extensionOffer() {
   const desktopChrome = /Chrome\//.test(navigator.userAgent) && !/Mobile|Android|CrOS/.test(navigator.userAgent);
   const chromebook = /CrOS/.test(navigator.userAgent);
   if (!url || !(desktopChrome || chromebook)) return '';
-  return `<p class="hint mt3">Using Chrome on this computer? <a href="${esc(url)}" target="_blank" rel="noopener">Add the Cadence extension</a> and it reads Canvas for you, with points and what you have already submitted.</p>`;
+  return `<p class="hint mt3">Using Chrome on this computer? <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Add the Cadence extension</a> and it reads Canvas for you, with points and what you have already submitted. It can also connect Google Calendar and find events in your Gmail.</p>`;
 }
 
 // ---------------------------------------------------------------- doing

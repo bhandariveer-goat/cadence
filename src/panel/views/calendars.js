@@ -76,9 +76,7 @@ export function viewCalendars() {
       action: g.enabled ? 'google-calendars-sheet' : 'google-connect'
     })}
 
-    ${!google.available() ? `<div class="card soft small">
-      <b>Signing in to Google needs the Chrome extension,</b> and is only needed to add Cadence's blocks to your Google Calendar. To plan around your Google events here, use the Google Calendar link above.
-    </div>` : ''}
+    ${!google.available() ? extensionCard() : ''}
 
     ${g.enabled ? pushCard(g) : ''}
 
@@ -107,6 +105,19 @@ export function viewCalendars() {
 
     <div class="card soft small mt4">
       <b>Where this goes:</b> Your Canvas feed link and your Google Calendar events stay on this device and are not saved to your account. Google's sign-ins are not stored at all: they are held in memory while Cadence is open. On the website, Cadence's server fetches the Canvas feed for you each time it updates and keeps nothing. Assignments that come from Canvas become part of your plan. With Gmail connected, your email is read on this computer to find events: no email is sent anywhere, and the events found stay in this browser, not in your account.
+    </div>`;
+}
+
+/** On the website: signing in to Google Calendar and reading Gmail happen in
+    the Chrome extension, so say so, with a link to it on the Chrome Web Store
+    when this browser can install it (Chrome on a computer or a Chromebook). */
+function extensionCard() {
+  const url = /^https:\/\/chromewebstore\.google\.com\//.test(CONFIG.site?.extensionUrl || '') ? CONFIG.site.extensionUrl : '';
+  const canAdd = /Chrome\//.test(navigator.userAgent) && !/Mobile|Android/.test(navigator.userAgent);
+  return `<div class="card soft small">
+      <b>Google Calendar sign-in and Gmail are in the Chrome extension.</b> There, Cadence can add its blocks to your Google Calendar and find practices, games and meetings in your Gmail, read on your computer. To plan around your Google events here without it, use the Google Calendar link above.
+      ${url && canAdd ? `<div class="mt3"><a class="btn soft small" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Add Cadence to Chrome</a></div>`
+        : url ? '<div class="mt3">The extension needs Chrome on a computer or a Chromebook.</div>' : ''}
     </div>`;
 }
 
