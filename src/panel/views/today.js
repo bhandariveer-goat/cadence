@@ -12,6 +12,7 @@ import { ringsDeck, timeline, ART, commitmentIcon, riskNames } from './parts.js'
 import { svg, I, esc, greeting, avatar, ago, colorFor, mmss, plural, KIND_ICON, dueLabel, isWide, isDesktop, activityColor } from '../ui.js';
 import { dayWord } from '../../lib/agentops.js';
 import { atRisk } from '../../lib/scheduler.js';
+import { forwardingPossible } from '../forwarding.js';
 import { composeGuide } from './guide.js';
 import { stepsForSession, describeSteps } from '../../lib/guide.js';
 
@@ -119,12 +120,17 @@ function connectCard() {
   const c = connections(S);
   const store = /^https:\/\/chromewebstore\.google\.com\//.test(CONFIG.site?.extensionUrl || '') ? CONFIG.site.extensionUrl : '';
   const canAdd = !google.available() && store && /Chrome\//.test(navigator.userAgent) && !/Mobile|Android/.test(navigator.userAgent);
+  // With an account, email can also be forwarded to a Cadence address, which
+  // works without the extension: the button then opens Calendars, where both are.
+  const forward = !google.available() && forwardingPossible();
   const rows = [
     !p.canvas && { id: 'canvas', icon: I.canvas, name: 'Canvas', ...c.canvas, what: 'Every assignment and due date, as soon as it is posted', act: 'canvas-feed-sheet', label: 'Connect Canvas' },
     { id: 'calendar', icon: I.cal, name: 'Calendar', ...c.calendar, what: 'Practices, games and appointments, so nothing is planned on top of them', act: 'calendar-setup', label: 'Connect calendar' },
     { id: 'email', icon: I.mail, name: 'Email', ...c.email,
-      what: google.available() ? 'Events in your Gmail, like a practice moved to Thursday, read on this computer' : 'Events in your Gmail, like a practice moved to Thursday. Read by the Cadence Chrome extension',
-      act: google.available() ? 'gmail-connect' : 'open-calendars', label: 'Connect email', href: canAdd ? store : '' }
+      what: google.available() ? 'Events in your Gmail, like a practice moved to Thursday, read on this computer'
+        : forward ? 'Events in your email, like a practice moved to Thursday. Forward it to your own Cadence address'
+          : 'Events in your Gmail, like a practice moved to Thursday. Read by the Cadence Chrome extension',
+      act: google.available() ? 'gmail-connect' : 'open-calendars', label: 'Connect email', href: canAdd && !forward ? store : '' }
   ].filter(Boolean);
   if (rows.every((r) => r.on)) return '';
   const first = rows.find((r) => !r.on);

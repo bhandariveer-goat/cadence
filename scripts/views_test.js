@@ -246,6 +246,17 @@ await test('forwarding: Delete hides an event in the account, Undo brings it bac
   ok(Calendars.viewCalendars().includes('data-act="forward-on"'), 'it can be turned on again');
   app.cloud = null;
 });
+const TodayView = await import('/src/panel/views/today.js');
+await test('forwarding counts as email once mail has come, and Today\'s email button leads to it', () => {
+  const st = cloudWeek();
+  app.cloud = fakeCloud();
+  ok(TodayView.viewToday().includes('Forward it to your own Cadence address'), 'the email row offers forwarding');
+  st.sources.forwarded = { ...st.sources.forwarded, enabled: true, address: 'x@cadencestudy.com' };
+  eq(core.connections(st).email.on, false, 'an address alone is not connected yet');
+  st.sources.forwarded.lastMailAt = new Date().toISOString();
+  eq(core.connections(st).email.on, true);
+  app.cloud = null;
+});
 await saveState(storedBefore);
 
 const Today = await import('/src/panel/views/today.js');

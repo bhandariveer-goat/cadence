@@ -1670,7 +1670,8 @@ const CALENDARS = ['google', 'googleFeed', 'outlookFeed', 'icloudFeed'];
  * The three things Cadence reads by itself, for the header's Sync button and
  * the card on Today: Canvas (read by the extension inside Canvas, or the feed
  * link), a calendar (Google, or a Google, Outlook or iCloud link) and email
- * (Gmail, read by the extension; the website shows the extension's copy).
+ * (Gmail, read by the extension, with the website showing the extension's
+ * copy; or email forwarded to the student's Cadence address, once some has come).
  * Each is {on, at, error}: connected, when it last synced, what went wrong.
  */
 export function connections(st = app.S) {
@@ -1680,7 +1681,11 @@ export function connections(st = app.S) {
     canvas: insideCanvas ? { on: true, at: st?.lastSync || null, error: null }
       : { on: !!src.canvasFeed?.enabled, at: src.canvasFeed?.lastSync || null, error: src.canvasFeed?.error || null },
     calendar: { on: cal.length > 0, at: cal.map((id) => src[id].lastSync).filter(Boolean).sort().at(-1) || null, error: cal.map((id) => src[id].error).find(Boolean) || null },
-    email: { on: !!src.mail?.enabled, at: src.mail?.lastSync || null, error: src.mail?.error || null }
+    email: {
+      on: !!(src.mail?.enabled || (src.forwarded?.enabled && src.forwarded.lastMailAt)),
+      at: [src.mail?.lastSync, src.forwarded?.lastSync].filter(Boolean).sort().at(-1) || null,
+      error: src.mail?.error || src.forwarded?.error || null
+    }
   };
 }
 
@@ -1710,7 +1715,8 @@ export async function syncEverything() {
         for (const [id, r] of Object.entries(res || {})) if (!r.ok) failed.push(`${SOURCE_META[id]?.short || 'A calendar'}: ${r.error}`);
       }, fail('Calendars')),
       mailReady() ? refreshMail({ quiet: true }).catch(fail('Email'))
-        : (c.email.on && !inExtension()) ? import('./mailbridge.js').then((b) => b.syncFromExtension()).catch(fail('Email')) : null
+        : (app.S.sources?.mail?.enabled && !inExtension()) ? import('./mailbridge.js').then((b) => b.syncFromExtension()).catch(fail('Email')) : null,
+      app.S.sources?.forwarded?.enabled ? import('./forwarding.js').then((f) => f.loadForwarding()).catch(fail('Email')) : null
     ]);
   } finally {
     app.syncingAll = false;
