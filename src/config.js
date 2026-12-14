@@ -45,6 +45,11 @@ export const CONFIG = {
   // connects for an ID of their own, which suits a copy someone runs themselves.
   googleClientId: '659538769348-0c9lvldu27lq5bopm3oht6or86ee12vb.apps.googleusercontent.com',
 
+  // "Continue with Google" on the sign-in screens: Supabase's own Google
+  // provider (a separate "Cadence sign-in" Google Cloud project, set up as in
+  // docs/GOOGLE_SIGN_IN.md). False hides the button.
+  googleSignIn: true,
+
   // Whether the assistant may read email itself (its read_email tool). Off:
   // true only after Google's verification covers sending email to an AI
   // company. With it off, email is read only on the student's computer, by

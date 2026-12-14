@@ -43,7 +43,7 @@ email, which Google does not review.
    `Cadence sign-in`.
 2. Google Auth Platform > Branding: app name `Cadence`, your support email, home page
    `https://cadencestudy.com`, privacy policy `https://cadencestudy.com/privacy`, terms
-   `https://cadencestudy.com/terms`, and `cadencestudy.com` and `supabase.co` under
+   `https://cadencestudy.com/terms`, and `cadencestudy.com` and `bfflfqtgqdlhtvwspynv.supabase.co` (Google refuses plain `supabase.co`) under
    authorized domains. Audience: **External**.
 3. Data access: add only `openid`, `.../auth/userinfo.email` and
    `.../auth/userinfo.profile`.
