@@ -1454,6 +1454,172 @@ grant execute on function count_visit(text, text, text) to anon, authenticated;
 grant execute on function record_usage(uuid, text, date), forget_usage(uuid) to anon, authenticated;
 grant execute on function record_events(uuid, uuid, jsonb), count_steps(text[]) to anon, authenticated;
 
+-- ------------------------------------------------------------ email forwarding
+-- A student can give Cadence an address of their own (<12 letters>@cadencestudy.com)
+-- and have their email account forward mail to it. Cloudflare receives the
+-- mail (cloudflare/email-worker.js) and hands it to netlify/functions/
+-- inbound-mail.mjs, which finds dates, times and event words in it
+-- (lib/forwarded.js, the same rules the extension uses) and saves only the
+-- events, here. The email itself is never saved anywhere.
+--   mail_inboxes        one per student who turned forwarding on: the
+--                       address, their time zone (so "tomorrow" is their
+--                       tomorrow), when mail last came, a daily count, and
+--                       the code their email provider sends to confirm the
+--                       address, kept for two days so the app can show it.
+--   forwarded_events    what was found: the event as the calendar draws it,
+--                       with the sentence it came from, the sender's name and
+--                       address and the subject. Deleted two days after the
+--                       event ends, and when forwarding is turned off.
+--   mail_delivery_key   a hash of the secret the mail service sends with each
+--                       email. Only the database owner can set it.
+create table if not exists mail_inboxes (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  token text not null unique check (token ~ '^[0-9a-f]{12}$'),
+  tz text not null default 'America/Los_Angeles' check (tz ~ '^[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}$' and length(tz) <= 64),
+  created_at timestamptz not null default now(),
+  last_mail_at timestamptz,
+  mails_day date,
+  mails_today integer not null default 0,
+  confirm_code text check (confirm_code ~ '^[0-9]{4,12}$'),
+  confirm_at timestamptz
+);
+alter table mail_inboxes enable row level security;
+drop policy if exists "read own mail inbox" on mail_inboxes;
+create policy "read own mail inbox" on mail_inboxes for select using (user_id = (select auth.uid()));
+
+create table if not exists forwarded_events (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  id text not null check (id ~ '^mail_fw[0-9a-f]{24}_[0-9]{1,2}$'),
+  event jsonb not null,
+  ends_at timestamptz not null,
+  hidden boolean not null default false,
+  arrived_at timestamptz not null default now(),
+  primary key (user_id, id)
+);
+alter table forwarded_events enable row level security;
+drop policy if exists "read own forwarded events" on forwarded_events;
+create policy "read own forwarded events" on forwarded_events for select using (user_id = (select auth.uid()));
+drop policy if exists "delete own forwarded events" on forwarded_events;
+create policy "delete own forwarded events" on forwarded_events for delete using (user_id = (select auth.uid()));
+-- Guests and the hidden account never have an address (start_mail_forwarding), and these say so again.
+drop policy if exists "not for anonymous accounts" on mail_inboxes;
+create policy "not for anonymous accounts" on mail_inboxes as restrictive to authenticated
+  using ((select registered_account())) with check ((select registered_account()));
+drop policy if exists "not for anonymous accounts" on forwarded_events;
+create policy "not for anonymous accounts" on forwarded_events as restrictive to authenticated
+  using ((select registered_account())) with check ((select registered_account()));
+
+create table if not exists mail_delivery_key (
+  id boolean primary key default true check (id),
+  key_hash text not null check (key_hash ~ '^[0-9a-f]{64}$')
+);
+alter table mail_delivery_key enable row level security;
+
+revoke all on mail_inboxes, forwarded_events, mail_delivery_key from anon, authenticated;
+grant select on mail_inboxes to authenticated;
+grant select, delete on forwarded_events to authenticated;
+
+/** The project owner sets the mail service's secret, once, in the SQL editor:
+    select set_mail_delivery_key('the same secret as in Cloudflare'); */
+create or replace function set_mail_delivery_key(p_key text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if length(coalesce(p_key, '')) < 32 then raise exception 'Use a secret of at least 32 characters'; end if;
+  insert into mail_delivery_key (id, key_hash) values (true, encode(sha256(convert_to(p_key, 'UTF8')), 'hex'))
+    on conflict (id) do update set key_hash = excluded.key_hash;
+end $$;
+
+/** Is this the mail service's secret? */
+create or replace function mail_key_ok(p_key text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from mail_delivery_key k
+    where k.key_hash = encode(sha256(convert_to(coalesce(p_key, ''), 'UTF8')), 'hex'))
+$$;
+
+/** Turn forwarding on (or see it): the student's address, made the first time,
+    and what has come to it. Only an account with an email, not a guest. */
+create or replace function start_mail_forwarding(p_tz text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare r mail_inboxes;
+begin
+  if not registered_account() then raise exception 'Make an account to forward email to Cadence'; end if;
+  insert into mail_inboxes (user_id, token, tz)
+    values (auth.uid(), substr(replace(gen_random_uuid()::text, '-', ''), 1, 12),
+            case when p_tz ~ '^[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}$' and length(p_tz) <= 64 then p_tz else 'America/Los_Angeles' end)
+    on conflict (user_id) do update set tz = excluded.tz
+    returning * into r;
+  return jsonb_build_object('token', r.token, 'confirm_code', case when r.confirm_at > now() - interval '2 days' then r.confirm_code end,
+    'confirm_at', r.confirm_at, 'last_mail_at', r.last_mail_at);
+end $$;
+
+/** Turn forwarding off: the address and everything found through it are deleted. */
+create or replace function stop_mail_forwarding() returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from forwarded_events where user_id = auth.uid();
+  delete from mail_inboxes where user_id = auth.uid();
+end $$;
+
+/** Hide an event found in forwarded mail, or show it again (Undo). */
+create or replace function hide_forwarded_event(p_id text, p_hidden boolean) returns boolean
+language sql security definer set search_path = public as $$
+  with x as (update forwarded_events set hidden = coalesce(p_hidden, true)
+    where user_id = auth.uid() and id = p_id returning 1)
+  select exists (select 1 from x)
+$$;
+
+/** For the mail service: the time zone of the student an address belongs to,
+    or null when there is no such address. Refuses without the secret, and
+    past 100 emails in a day. */
+create or replace function forwarding_inbox(p_key text, p_token text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare r mail_inboxes;
+begin
+  if not mail_key_ok(p_key) then raise exception 'not allowed' using errcode = '42501'; end if;
+  select * into r from mail_inboxes where token = lower(coalesce(p_token, ''));
+  if not found then return null; end if;
+  return jsonb_build_object('tz', r.tz, 'full', r.mails_day = current_date and r.mails_today >= 100);
+end $$;
+
+/** For the mail service: what one email to an address held. Counts it,
+    keeps the confirmation code if it was one, and saves up to five events. */
+create or replace function deliver_forwarded_mail(p_key text, p_token text, p_events jsonb, p_confirm text) returns integer
+language plpgsql security definer set search_path = public as $$
+declare r mail_inboxes; e jsonb; n integer := 0;
+begin
+  if not mail_key_ok(p_key) then raise exception 'not allowed' using errcode = '42501'; end if;
+  update mail_inboxes set
+      last_mail_at = now(),
+      mails_today = case when mails_day = current_date then mails_today + 1 else 1 end,
+      mails_day = current_date,
+      confirm_code = case when p_confirm ~ '^[0-9]{4,12}$' then p_confirm
+                          when confirm_at < now() - interval '2 days' then null else confirm_code end,
+      confirm_at = case when p_confirm ~ '^[0-9]{4,12}$' then now() else confirm_at end
+    where token = lower(coalesce(p_token, ''))
+    returning * into r;
+  if not found then return 0; end if;
+  if jsonb_typeof(p_events) = 'array' then
+    for e in select value from jsonb_array_elements(p_events) limit 5 loop
+      if (e ->> 'id') ~ '^mail_fw[0-9a-f]{24}_[0-9]{1,2}$' and (e ->> 'end') is not null and octet_length(e::text) <= 4000 then
+        insert into forwarded_events (user_id, id, event, ends_at)
+          values (r.user_id, e ->> 'id', e, (e ->> 'end')::timestamptz)
+          on conflict (user_id, id) do nothing;
+        n := n + 1;
+      end if;
+    end loop;
+  end if;
+  delete from forwarded_events where user_id = r.user_id and ends_at < now() - interval '2 days';
+  delete from forwarded_events where user_id = r.user_id and id in (
+    select id from forwarded_events where user_id = r.user_id order by arrived_at desc offset 300);
+  return n;
+end $$;
+
+revoke execute on function set_mail_delivery_key(text), mail_key_ok(text), start_mail_forwarding(text), stop_mail_forwarding(),
+  hide_forwarded_event(text, boolean), forwarding_inbox(text, text), deliver_forwarded_mail(text, text, jsonb, text)
+  from public, anon, authenticated;
+grant execute on function start_mail_forwarding(text), stop_mail_forwarding(), hide_forwarded_event(text, boolean) to authenticated;
+grant execute on function forwarding_inbox(text, text), deliver_forwarded_mail(text, text, jsonb, text) to anon, authenticated;
+
 -- Tell the API to look again, so the grants and functions above are in
 -- effect straight away.
 notify pgrst, 'reload schema';

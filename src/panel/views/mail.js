@@ -11,7 +11,7 @@ import { esc, sheet, toast } from '../ui.js';
 
 /** An email event by id, with its times worked out in this computer's time. */
 const findEvent = (id) => {
-  const e = (app.S?.sources?.mail?.events || []).find((x) => x.id === id);
+  const e = [...(app.S?.sources?.mail?.events || []), ...(app.S?.sources?.forwarded?.events || [])].find((x) => x.id === id);
   return e ? inLocalTime(e) : null;
 };
 
@@ -38,7 +38,8 @@ export async function mailEventSheet(id) {
     <div class="actions"><button class="btn ghost" value="cancel">Close</button><button class="btn soft danger" name="op" value="delete">Delete event</button></div>`);
   if (res?.get('op') !== 'delete') return;
   const gone = await deleteMailEvent(id);
-  if (!gone) return toast(inExtension() ? 'That event was already gone.' : 'Cadence could not reach the extension, so the event was not deleted. Try again from the extension.');
+  if (!gone) return toast(m.forwarded ? 'Cadence could not reach your account, so the event was not deleted. Try again.'
+    : inExtension() ? 'That event was already gone.' : 'Cadence could not reach the extension, so the event was not deleted. Try again from the extension.');
   toast('Event deleted. That email will not add it again.', { label: 'Undo', run: () => undo(id) });
 }
 
@@ -47,7 +48,7 @@ async function undo(id) {
   const r = await undoMailEvent(id);
   toast(r?.ok ? 'Event put back'
     : r?.why === 'newer' ? 'A newer email changed this event, so the newer one stays.'
-      : r?.why === 'unreachable' ? 'Cadence could not reach the extension, so the event was not put back.'
+      : r?.why === 'unreachable' ? 'Cadence could not put the event back. Try again.'
         : 'This can no longer be undone.');
 }
 

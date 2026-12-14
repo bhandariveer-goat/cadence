@@ -1,6 +1,6 @@
 {
- "fingerprint": "c0a99924ec1181231d556034e8b342521e69963020bb3e72298b5b90780c2482",
- "policy_date": "2026-12-12",
+ "fingerprint": "a3ce9485b374dc5a8265197ae240494bb6daeb148cda6ab786878c4471a892a2",
+ "policy_date": "2026-12-14",
  "surface": {
   "added_columns": [
    "alter table agent_usage add column if not exists steps int not null default 0;",
@@ -49,10 +49,13 @@
    "club_members": "club_id uuid not null references clubs on delete cascade, user_id uuid not null references profiles on delete cascade, role text not null default 'member' check (role in ('member', 'leader')), joined_at timestamptz not null default now(), primary key (club_id, user_id)",
    "club_posts": "id uuid primary key default gen_random_uuid(), club_id uuid not null references clubs on delete cascade, from_user uuid not null references profiles on delete cascade default auth.uid(), text text not null, at timestamptz not null default now()",
    "clubs": "id uuid primary key default gen_random_uuid(), name text not null, kind text not null default 'club' check (kind in ('club', 'class')), code text not null unique, leader uuid references profiles on delete set null, commitment jsonb, created_at timestamptz not null default now()",
+   "forwarded_events": "user_id uuid not null references auth.users(id) on delete cascade, id text not null check (id ~ '^mail_fw[0-9a-f]{24}_[0-9]{1,2}$'), event jsonb not null, ends_at timestamptz not null, hidden boolean not null default false, arrived_at timestamptz not null default now(), primary key (user_id, id)",
    "funnel_counts": "day date not null default current_date, name text not null, count integer not null default 0, primary key (day, name)",
    "invites": "code text primary key, owner uuid not null references profiles on delete cascade default auth.uid(), used_by uuid references profiles on delete set null, created_at timestamptz not null default now()",
    "join_attempts": "user_id uuid not null, at timestamptz not null default now()",
    "kudos": "checkin_id uuid not null references checkins on delete cascade, from_user uuid not null references profiles on delete cascade default auth.uid(), at timestamptz not null default now(), primary key (checkin_id, from_user)",
+   "mail_delivery_key": "id boolean primary key default true check (id), key_hash text not null check (key_hash ~ '^[0-9a-f]{64}$')",
+   "mail_inboxes": "user_id uuid primary key references auth.users(id) on delete cascade, token text not null unique check (token ~ '^[0-9a-f]{12}$'), tz text not null default 'America/Los_Angeles' check (tz ~ '^[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}$' and length(tz) <= 64), created_at timestamptz not null default now(), last_mail_at timestamptz, mails_day date, mails_today integer not null default 0, confirm_code text check (confirm_code ~ '^[0-9]{4,12}$'), confirm_at timestamptz",
    "nudges": "id uuid primary key default gen_random_uuid(), from_user uuid not null references profiles on delete cascade default auth.uid(), to_user uuid not null references profiles on delete cascade, message text not null, at timestamptz not null default now(), seen boolean not null default false",
    "owners": "user_id uuid primary key references auth.users on delete cascade",
    "partnerships": "user_a uuid not null references profiles on delete cascade, user_b uuid not null references profiles on delete cascade, created_at timestamptz not null default now(), primary key (user_a, user_b), check (user_a < user_b)",

@@ -99,6 +99,15 @@ export const DEFAULT_STATE = {
       enabled: false, events: [], assignments: [], processed: {}, dismissed: {}, trash: {},
       lastSync: null, lastTry: null, error: null, engine: null, partial: false,
       scanStartedAt: null, changedAt: null
+    },
+    // Email the student forwards to their own Cadence address: the address,
+    // the code their email provider sent to confirm it, and the events found
+    // in what was forwarded, as Cadence's server saved them (lib/forwarded.js,
+    // src/panel/forwarding.js). A copy, fetched from the account; never part
+    // of the account's saved plan.
+    forwarded: {
+      enabled: false, events: [], assignments: [], address: '', confirmCode: null, confirmAt: null,
+      lastMailAt: null, lastSync: null, lastTry: null, error: null
     }
   },
   // Gmail, read only when the student asks the assistant to check or search

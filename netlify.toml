@@ -13,6 +13,7 @@
 #   /api/agent   netlify/functions/agent.mjs   the assistant, server side
 #   /api/visit   netlify/functions/visit.mjs   visit counts, off by default
 #   /api/metric  netlify/functions/metric.mjs  anonymous usage counts, see site.countUsage
+#   /api/inbound-mail  netlify/functions/inbound-mail.mjs  email forwarded to a student's Cadence address, from cloudflare/email-worker.js
 #
 # The one step before a commit that touches the site's address, who runs it,
 # or a page's title: python3 scripts/stamp_pages.py. It writes those into the
@@ -135,6 +136,12 @@
 
 [[redirects]]
   from = "/netlify/*"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/cloudflare/*"
   to = "/404.html"
   status = 404
   force = true

@@ -1290,3 +1290,12 @@ dialog.setup .lead { margin-top: var(--s2); color: var(--text-2); font-size: var
   .signin.start > .start-art { grid-column: 2; grid-row: 1 / span 12; align-self: start; margin-top: 0; }
 }
 
+
+/* Email forwarding (views/calendars.js forwardCard): the student's Cadence
+   address, which must be easy to read and to select whole, and the steps. */
+.forward-address {
+  padding: var(--s1) var(--s2); border: 1px solid var(--line-strong); border-radius: var(--r-sm);
+  background: var(--surface-2); font: 500 var(--t-sm)/1.5 var(--mono); user-select: all; overflow-wrap: anywhere;
+}
+.card details summary { cursor: pointer; font-size: var(--t-sm); font-weight: 500; }
+.card ol.steps { margin: var(--s2) 0 0; padding-left: var(--s6); display: grid; gap: var(--s2); color: var(--text-2); }

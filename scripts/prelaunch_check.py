@@ -580,8 +580,10 @@ ALLOWED_TO_ANYONE = {'grant usage on schema public to anon, authenticated;', 'gr
                      # The usage counts (lib/metrics.js): record one word for a random ID, or forget that ID's rows.
                      'grant execute on function record_usage(uuid, text, date), forget_usage(uuid) to anon, authenticated;',
                      # How the app is used, and the sign-up screen's daily numbers (src/panel/insight.js).
-                     'grant execute on function record_events(uuid, uuid, jsonb), count_steps(text[]) to anon, authenticated;'}
-check('Nothing in the database is granted to people who are not signed in, except the visit counter and the usage counts',
+                     'grant execute on function record_events(uuid, uuid, jsonb), count_steps(text[]) to anon, authenticated;',
+                     # The mail service delivering forwarded email (netlify/functions/inbound-mail.mjs). Both refuse without its secret.
+                     'grant execute on function forwarding_inbox(text, text), deliver_forwarded_mail(text, text, jsonb, text) to anon, authenticated;'}
+check('Nothing in the database is granted to people who are not signed in, except the visit counter, the usage counts and the mail service (which needs its secret)',
       set(to_anyone) == ALLOWED_TO_ANYONE, '; '.join(g for g in to_anyone if g not in ALLOWED_TO_ANYONE))
 uncalled = sorted(f for f in called if f not in functions or f not in runnable)
 check('Every database function the app calls exists and may be run', not uncalled, ', '.join(uncalled))

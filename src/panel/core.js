@@ -292,6 +292,8 @@ export async function boot() {
   startUsage();
   // The website shows the events the extension in this browser found in email.
   if (app.S.profile.onboarded && !DEMO && !inExtension() && CONFIG.extensionId) import('./mailbridge.js').then((b) => b.startMailBridge());
+  // Events found in email the student forwards to their Cadence address.
+  if (app.S.profile.onboarded && !DEMO) import('./forwarding.js').then((f) => f.startForwarding());
   if (app.sync.available && app.S.profile.onboarded) loadCrew();
 }
 
@@ -1372,12 +1374,12 @@ export async function restore(snapshot) {
       // Who is signed in belongs to this browser, not to the plan: an Undo made
       // before a guest became an account must not make it a guest again.
       ...snapshot, account: stored.account, cloud: stored.cloud, gmail: stored.gmail,
-      sources: { ...snapshot.sources, mail: stored.sources?.mail || snapshot.sources?.mail },
+      sources: { ...snapshot.sources, mail: stored.sources?.mail || snapshot.sources?.mail, forwarded: stored.sources?.forwarded || snapshot.sources?.forwarded },
       editedAt: new Date().toISOString()
     };
     // The plan was made around the email events the snapshot had; when they
     // have changed since, it is made again around the ones kept.
-    if (JSON.stringify(next.sources.mail?.events || []) !== JSON.stringify(snapshot.sources?.mail?.events || [])) recompute(next);
+    if (JSON.stringify([next.sources.mail?.events || [], next.sources.forwarded?.events || []]) !== JSON.stringify([snapshot.sources?.mail?.events || [], snapshot.sources?.forwarded?.events || []])) recompute(next);
     return next;
   });
   updateBadge();
@@ -1941,6 +1943,8 @@ function mailProblem(e) {
  * (mailbridge.js). Returns the deleted event, or null.
  */
 export async function deleteMailEvent(id) {
+  const fw = await import('./forwarding.js');
+  if (fw.isForwarded(id)) return fw.hideForwarded(id, true);
   if (!inExtension()) return (await import('./mailbridge.js')).dismissInExtension(id);
   let gone = null;
   await persist((st) => { if (st.sources?.mail) gone = deleteEvent(st.sources.mail, id, new Date()); }, { edit: false });
@@ -1949,6 +1953,8 @@ export async function deleteMailEvent(id) {
 
 /** Take back the deletion of an email event, while that is still allowed. Returns {ok, why}. */
 export async function undoMailEvent(id) {
+  const fw = await import('./forwarding.js');
+  if (fw.isForwarded(id)) return (await fw.hideForwarded(id, false)) ? { ok: true } : { ok: false, why: 'unreachable' };
   if (!inExtension()) return (await import('./mailbridge.js')).restoreInExtension(id);
   let result = { ok: false, why: 'gone' };
   await persist((st) => { if (st.sources?.mail) result = undoDelete(st.sources.mail, id, new Date(), { order: dateOrder() }); }, { edit: false });

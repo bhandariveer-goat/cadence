@@ -1,14 +1,15 @@
 // Connect and manage calendar sources: the Canvas feed, Google Calendar, and
 // how often Cadence checks them.
 
-import { app, persist, render, refreshSources, pushGoogleBlocks, back, insideCanvas, undoTo, refreshMail, watchMail } from '../core.js';
+import { app, persist, render, refreshSources, pushGoogleBlocks, back, insideCanvas, undoTo, refreshMail, watchMail, DEMO } from '../core.js';
 import { nanoState, startNanoDownload, blankMail } from '../../lib/mailEvents.js';
 import { pushedItems } from '../../lib/replanner.js';
 import { SOURCE_META, LINK_FEEDS, canvasFeed, google, looksLikeGoogleIcs, withPushLock, removePushed, movePush } from '../../lib/sources/sources.js';
 import * as gmail from '../../lib/sources/gmail.js';
 import { CONFIG } from '../../config.js';
 import { fmtMinutes } from '../../lib/util.js';
-import { svg, I, esc, sheet, toast, ago, plural } from '../ui.js';
+import { svg, I, esc, sheet, toast, ago, plural, copyFrom } from '../ui.js';
+import { forwardingPossible, forwarded, loadForwarding, turnOn, turnOff } from '../forwarding.js';
 
 /** The Calendars screen: one card per source (the Canvas feed, the Google,
     Outlook and iCloud links, and Google Calendar through the extension), then
@@ -82,6 +83,8 @@ export function viewCalendars() {
 
     ${google.available() ? gmailCard(S.gmail || {}, S.sources.mail || {}) : ''}
 
+    ${forwardCard(S.sources.forwarded || {})}
+
     <div class="section-head mt6"><h2>Keeping up to date</h2></div>
     <div class="card flush">
       <label class="integration toggle">
@@ -106,6 +109,56 @@ export function viewCalendars() {
     <div class="card soft small mt4">
       <b>Where this goes:</b> Your Canvas feed link and your Google Calendar events stay on this device and are not saved to your account. Google's sign-ins are not stored at all: they are held in memory while Cadence is open. On the website, Cadence's server fetches the Canvas feed for you each time it updates and keeps nothing. Assignments that come from Canvas become part of your plan. With Gmail connected, your email is read on this computer to find events: no email is sent anywhere, and the events found stay in this browser, not in your account.
     </div>`;
+}
+
+/** Forwarding email to the student's own Cadence address (src/panel/forwarding.js):
+    turn it on, the address to copy, the steps in Gmail, the code Gmail sends
+    to confirm the address, and turning it off. Only for an account with an
+    email: a guest is told so. */
+function forwardCard(f) {
+  const head = (status) => `<div class="row top-align">
+      <span class="kind-ic">${svg(I.mail)}</span>
+      <div class="grow"><div class="card-title">Forward email to Cadence</div>
+        <div class="card-sub">Works on the website and on phones. Your email account sends Cadence a copy of the emails you choose, and the practices, games and deadlines in them go on your calendar.</div></div>
+      ${status}
+    </div>`;
+  if (!forwardingPossible()) {
+    return `<div class="card">${head('<span class="muted small">Not connected</span>')}
+      <p class="small text-2 mt3">${DEMO ? 'In your own account, you get a Cadence address to forward email to.' : 'Make an account with your email to get a Cadence address. Guests cannot forward email.'}</p></div>`;
+  }
+  if (!f.enabled) {
+    return `<div class="card">${head('<span class="muted small">Not connected</span>')}
+      ${f.error ? `<div class="card warm small mt3">${esc(f.error)}</div>` : ''}
+      <div class="row mt3"><button class="btn small primary" data-act="forward-on">Get my Cadence address</button></div>
+      <p class="hint mt3">Cadence reads each forwarded email on its server to find events, keeps only the events and the sentence each came from, and does not keep the email. Forward only what you need, such as email from your coach or club.</p></div>`;
+  }
+  const n = (f.events || []).length;
+  const status = f.error ? `<span class="pill amber">${svg(I.flag, 12)} Needs attention</span>`
+    : `<span class="status">${f.lastMailAt ? `Last email ${ago(f.lastMailAt)}` : 'Waiting for email'}</span>`;
+  return `<div class="card">${head(status)}
+    ${f.error ? `<div class="card warm small mt3">${esc(f.error)}</div>` : ''}
+    <div class="row mt3 gap2 wrap">
+      <code class="forward-address">${esc(f.address)}</code>
+      <button class="btn small soft" data-act="forward-copy" data-text="${esc(f.address)}">Copy address</button>
+    </div>
+    ${f.confirmCode ? `<div class="card good small mt3"><b>Gmail sent a confirmation code: ${esc(f.confirmCode)}</b><br>Type it into Gmail's forwarding settings and press Verify to finish.
+      <div class="mt2"><button class="btn small soft" data-act="forward-copy" data-text="${esc(f.confirmCode)}">Copy code</button></div></div>` : ''}
+    <details class="mt3"${f.lastMailAt ? '' : ' open'}><summary>How to forward from Gmail</summary>
+      <ol class="small steps">
+        <li>On a computer, open Gmail. Choose Settings, then See all settings, then Forwarding and POP/IMAP.</li>
+        <li>Choose Add a forwarding address, paste your Cadence address, then press Next and Proceed.</li>
+        <li>Gmail sends a confirmation code to Cadence. It shows on this card within a minute (press Check now). Type it into Gmail and press Verify.</li>
+        <li>To forward only some email, search Gmail for a sender, such as your coach, choose Create filter, tick Forward it to and pick your Cadence address. To forward everything, choose Forward a copy of incoming mail instead.</li>
+      </ol>
+      <p class="hint">Some school accounts do not allow forwarding, and then the option is missing. Forwarding starts with new email; email you already have stays where it is.</p>
+    </details>
+    <p class="small text-2 mt3">${n ? `${plural(n, 'event')} from forwarded email on your calendar, labelled From email.` : 'No events from forwarded email yet.'}</p>
+    <div class="row mt3 gap2">
+      <button class="btn small soft" data-act="forward-refresh">Check now</button>
+      <span class="grow"></span>
+      <button class="btn small ghost danger" data-act="forward-off">Turn off</button>
+    </div>
+  </div>`;
 }
 
 /** On the website: signing in to Google Calendar and reading Gmail happen in
@@ -559,6 +612,20 @@ async function pickPushCalendar() {
 
 // Buttons on this screen and its sheets, by data-act.
 export const actions = {
+  'forward-on': async () => {
+    try { await turnOn(); toast('Your Cadence address is ready. Copy it into your email settings.'); }
+    catch (e) { toast(e.message || 'Could not make your Cadence address. Try again.'); }
+  },
+  'forward-refresh': async () => { if (await loadForwarding()) toast(forwarded().error || 'Checked for new email.'); },
+  'forward-copy': (el) => copyFrom(el, el.dataset.text || ''),
+  'forward-off': async () => {
+    const res = await sheet(`<h2>Turn off email forwarding?</h2>
+      <p>Your Cadence address stops working, and every event found in forwarded email is deleted. Remove the forwarding in your email settings too, or your email will try to send there.</p>
+      <div class="actions"><button class="btn ghost" value="cancel">Keep it</button><button class="btn danger-solid" name="op" value="off">Turn off</button></div>`);
+    if (res?.get('op') !== 'off') return;
+    try { await turnOff(); toast('Email forwarding is off, and its events are deleted.'); }
+    catch (e) { toast(e.message || 'Could not turn it off. Try again.'); }
+  },
   'google-push-now': () => pushGoogleBlocks(),
   'google-push-calendar': () => pickPushCalendar(),
   // Deletes every event Cadence added to the Google calendar it writes to.

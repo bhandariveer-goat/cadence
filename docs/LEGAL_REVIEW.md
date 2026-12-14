@@ -12,8 +12,8 @@ and the app's sign-up and guest screens link to both before anyone continues.
 ## Does the policy match the code?
 
 This part is checked by a program, not by reading once. `scripts/claims_check.py`
-ties 54 sentences in the privacy policy to the code that makes each one true,
-and keeps 15 rules about email whatever the pages say. It also records
+ties 57 sentences in the privacy policy to the code that makes each one true,
+and keeps 18 rules about email whatever the pages say. It also records
 everything Cadence stores and every outside address it talks to
 (`claims.lock.json`). If that list changes, the check fails until the privacy
 policy is reviewed and its date changed. When the change affects what is
@@ -25,7 +25,8 @@ matches its policy cannot be committed without deliberately skipping the hook. `
 tied to.
 
 Database rules are checked against the live database by
-`supabase/accounts_check.sql` and `supabase/ux_check.sql`. Each runs its tests
+`supabase/accounts_check.sql`, `supabase/ux_check.sql` and
+`supabase/forwarding_check.sql`. Each runs its tests
 and then undoes them.
 
 ## California Online Privacy Protection Act (CalOPPA)
@@ -92,6 +93,33 @@ as a high-school planner, so Cadence follows it:
   if Cadence ever earns money or passes 100,000 users.
 - **Shine the Light**, Civil Code 1798.83. Covers sharing personal information
   for others' direct marketing, which Cadence does not do.
+
+## Email forwarding (added December 14, 2026)
+
+Forwarding sends a student's email, which can be personal and written by
+other people, through Cloudflare and Cadence's server. What makes that
+acceptable here, and what was checked:
+
+- **Opt-in, accounts only.** Nothing is received until the student turns it on
+  and sets up forwarding in their own email account; guests cannot. The
+  account holder has confirmed they are 13 or older (COPPA).
+- **Minimum kept** (SOPIPA's spirit, and CalOPPA's "what is collected"): the
+  email is read in memory by rules, not an AI model, and only up to five
+  events per email are saved, with the sentence each came from, the sender's
+  name and address and the subject. They are deleted two days after they end.
+  `claims_check.py` ties these sentences to the code and the table's columns.
+- **Disclosed**: the policy has its own section, the data table a row, and
+  Cloudflare is listed among the companies that handle data. Because who
+  receives data changed, `POLICY_CHANGE` moved to December 14 and signed-in
+  students are told in the app.
+- **Deletion**: Turn off deletes the address and everything found through it;
+  deleting the account does the same (the tables cascade).
+- **Other people's data**: the emails are from third parties (coaches,
+  teachers). Cadence keeps their name, address and one sentence for each
+  event, which is what the student needs to judge the event. That is the same
+  as the extension's Gmail reading, already disclosed.
+- **Not checked by a program**: what Cloudflare does in transit (its own
+  terms), and that the live Worker is the file in this repository.
 
 ## Duties that are not in the policy but still apply
 

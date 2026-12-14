@@ -1,0 +1,183 @@
+// Email a student forwards to their own Cadence address.
+//
+// The mail service (Cloudflare, cloudflare/email-worker.js) hands each email
+// to netlify/functions/inbound-mail.mjs as it arrived, as raw MIME. This file
+// turns that into what Cadence keeps, which is never the email itself:
+//   - its readable text, read the way the extension reads Gmail
+//     (sources/gmail.js messageText: attachments never opened, at most 3,000
+//     characters), and
+//   - the events in it, found by the same rules and checks the extension
+//     uses (mailEvents.js findEvents, engine 'rules': no AI model), each with
+//     the sentence it came from;
+//   - or, for the email an email provider sends to confirm a forwarding
+//     address, only its confirmation code.
+// The text is used for that and dropped. Nothing here makes a network request.
+
+import { messageText, decodeHeader, splitFrom, looksLikeSteering } from './sources/gmail.js';
+import { findEvents, MAIL_LIMITS } from './mailEvents.js';
+
+export const FORWARD_LIMITS = {
+  rawBytes: 512 * 1024,   // a bigger email is refused before it is read
+  parts: 60,              // MIME parts split out of one email
+  depth: 6
+};
+
+/** The address a token makes, on the given domain. */
+export const addressFor = (token, domain = 'cadencestudy.com') => `${token}@${domain}`;
+
+/** The token in an address this service receives for ("3f9a0c1b2d4e@cadencestudy.com", or with "+anything" after it), or null. */
+export function tokenOf(address) {
+  const m = /^\s*<?([0-9a-f]{12})(?:\+[^@\s]*)?@[a-z0-9.-]+>?\s*$/i.exec(String(address || ''));
+  return m ? m[1].toLowerCase() : null;
+}
+
+// ---------------------------------------------------------------- MIME
+
+// The email arrives as bytes; it is read here as a "binary string", one
+// character per byte, so a part's bytes are kept exactly until its own
+// character set decodes them.
+const b64 = (bin) => btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+/** The header lines of one part, unfolded: [{name, value}]. */
+export function parseHeaders(head) {
+  const out = [];
+  for (const line of String(head).replace(/\r\n/g, '\n').replace(/\n[ \t]+/g, ' ').split('\n')) {
+    const i = line.indexOf(':');
+    if (i > 0 && out.length < 200) out.push({ name: line.slice(0, i).trim(), value: line.slice(i + 1).trim() });
+  }
+  return out;
+}
+
+const headerOf = (headers, name) => headers.find((h) => h.name.toLowerCase() === name)?.value || '';
+const param = (value, name) => new RegExp(`(?:^|;)\\s*${name}\\s*=\\s*(?:"([^"]*)"|([^;\\s]+))`, 'i').exec(String(value || '')) || null;
+
+/** A part's body bytes, with its Content-Transfer-Encoding undone. */
+function undoTransfer(body, encoding) {
+  const enc = String(encoding || '').toLowerCase().trim();
+  if (enc === 'base64') {
+    let t = body.replace(/[^A-Za-z0-9+/]/g, '');
+    t = t.slice(0, t.length - (t.length % 4 === 1 ? 1 : 0));
+    try { return atob(t + '='.repeat((4 - (t.length % 4)) % 4)); } catch { return ''; }
+  }
+  if (enc === 'quoted-printable') {
+    return body.replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (m, h) => String.fromCharCode(parseInt(h, 16)));
+  }
+  return body;
+}
+
+/**
+ * One MIME part, in the shape Gmail's API gives (what sources/gmail.js reads):
+ * {mimeType, filename, headers, body: {data, size}, parts}. A plain-text copy
+ * is read before the HTML one: this server has no browser to render HTML and
+ * see which parts of it are hidden.
+ */
+export function parsePart(bin, depth = 0, budget = { parts: 0 }) {
+  const s = String(bin);
+  const cut = /\r?\n\r?\n/.exec(s);
+  const headers = parseHeaders(cut ? s.slice(0, cut.index) : s);
+  const body = cut ? s.slice(cut.index + cut[0].length) : '';
+  const type = headerOf(headers, 'content-type') || 'text/plain; charset=us-ascii';
+  const mimeType = type.split(';')[0].trim().toLowerCase();
+  const disposition = headerOf(headers, 'content-disposition');
+  const name = param(disposition, 'filename') || param(type, 'name');
+  const part = { mimeType, filename: name ? (name[1] ?? name[2]) : '', headers, body: { size: 0 } };
+  budget.parts++;
+  if (mimeType.startsWith('multipart/')) {
+    const b = param(type, 'boundary');
+    const boundary = b ? (b[1] ?? b[2]) : '';
+    part.parts = [];
+    if (!boundary || depth >= FORWARD_LIMITS.depth) return part;
+    const chunks = body.split(new RegExp(`\\r?\\n?--${boundary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:--)?[ \\t]*\\r?\\n?`));
+    for (const chunk of chunks.slice(1)) {
+      if (budget.parts >= FORWARD_LIMITS.parts) break;
+      if (!chunk.trim()) continue;
+      part.parts.push(parsePart(chunk, depth + 1, budget));
+    }
+    if (mimeType === 'multipart/alternative' && part.parts.some((p) => p.mimeType === 'text/plain')) {
+      part.parts = part.parts.filter((p) => p.mimeType !== 'text/html');
+    }
+    return part;
+  }
+  const bytes = undoTransfer(body, headerOf(headers, 'content-transfer-encoding'));
+  part.body = { data: bytes ? b64(bytes) : '', size: bytes.length };
+  return part;
+}
+
+/** The parts of an email Cadence uses: who it is from, its subject, when it was sent, its id and its readable text. */
+export function readEmail(bin) {
+  const payload = parsePart(bin);
+  const top = payload.headers;
+  const froms = top.filter((h) => h.name.toLowerCase() === 'from');
+  const sender = froms.length === 1 ? splitFrom(froms[0].value) : { name: '(sender not clear)', address: '' };
+  const body = messageText({ payload, snippet: '' });
+  return {
+    fromName: sender.name,
+    fromKey: sender.address,
+    subject: decodeHeader(headerOf(top, 'subject')).slice(0, 300) || '(no subject)',
+    messageId: headerOf(top, 'message-id').slice(0, 500),
+    text: body.text,
+    partial: body.format !== 'body',
+    headers: top
+  };
+}
+
+// --------------------------------------------------- forwarding confirmation
+
+/**
+ * The confirmation code in the email Gmail sends to check a new forwarding
+ * address ("Gmail Forwarding Confirmation", from forwarding-noreply@google.com),
+ * or null. It is the only thing kept from that email, for two days, so the
+ * student can see it in Cadence and type it into Gmail.
+ */
+export function confirmationCode(email, envelopeFrom = '') {
+  const from = String(email?.fromKey || '').toLowerCase();
+  const env = String(envelopeFrom || '').toLowerCase();
+  if (from !== 'forwarding-noreply@google.com' && !/@google\.com$/.test(env)) return null;
+  if (!/forwarding confirmation/i.test(email?.subject || '')) return null;
+  const m = /confirmation code:\s*(\d{4,12})\b/i.exec(email?.text || '') || /\(#(\d{4,12})\)/.exec(email?.subject || '');
+  return m ? m[1] : null;
+}
+
+// ------------------------------------------------------------------ events
+
+/** A short, fixed-length id for an email: a hash of its Message-ID (or of the email). */
+export async function emailId(email, bin) {
+  const basis = email.messageId || String(bin).slice(0, 65536);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(basis));
+  return `fw${[...new Uint8Array(digest)].slice(0, 12).map((b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** Run fn with this process's clock set to a time zone, so "tomorrow" in an email is the student's tomorrow. */
+export async function inTimeZone(tz, fn) {
+  let ok = false;
+  try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); ok = true; } catch { ok = false; }
+  const env = typeof process !== 'undefined' && process.env ? process.env : null;   // a browser keeps its own clock
+  if (!env || !ok) return fn();
+  const before = env.TZ;
+  env.TZ = tz;
+  try { return await fn(); }
+  finally { if (before === undefined) delete env.TZ; else env.TZ = before; }
+}
+
+/** What is kept of one event: what the calendar draws and the sentence it came from. */
+const keep = (e) => ({
+  id: e.id, title: e.title, start: e.start, end: e.end, allDay: !!e.allDay, busy: e.busy !== false,
+  source: 'mail', calendarName: 'From email', url: null,
+  mail: {
+    kind: e.mail.kind, quote: e.mail.quote, from: e.mail.from || '', fromKey: e.mail.fromKey || '',
+    subject: e.mail.subject || '', received: e.mail.received, engine: 'rules',
+    date: e.mail.date, startTime: e.mail.startTime || '', endTime: e.mail.endTime || '',
+    messageId: e.mail.messageId, forwarded: true
+  }
+});
+
+/**
+ * The events in one forwarded email, worked out in the student's time zone.
+ * An email written like instructions to an AI is skipped, as in the extension.
+ */
+export async function eventsIn(email, id, { tz = 'America/Los_Angeles', now = new Date() } = {}) {
+  if (looksLikeSteering(email.text)) return [];
+  const message = { id, fromName: email.fromName, fromKey: email.fromKey, subject: email.subject, receivedMs: +now, text: email.text, partial: email.partial };
+  const { events } = await inTimeZone(tz, () => findEvents([message], { now, engine: 'rules', order: 'md' }));
+  return events.slice(0, MAIL_LIMITS.perMessage).map(keep);
+}

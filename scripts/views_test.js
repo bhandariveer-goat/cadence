@@ -172,6 +172,82 @@ await test('what is typed into "Add to calendar" goes to the assistant, and noth
 });
 
 log('Today, School and Activities (today.js, plan.js, activities.js, commitments.js)');
+const Calendars = await import('/src/panel/views/calendars.js');
+const Fwd = await import('/src/panel/forwarding.js');
+const Sources = await import('/src/lib/sources/sources.js');
+/** An account in the database, stood in for: what each request asked, and set answers. */
+function fakeCloud({ anonymous = false, inbox = null, events = [] } = {}) {
+  const asked = [];
+  return {
+    asked, signedIn: true,
+    user: () => ({ id: '00000000-0000-4000-8000-000000000001', email: anonymous ? '' : 'sam@school.org', anonymous }),
+    rest: async (path, opts = {}) => {
+      asked.push([path, opts.body || null]);
+      if (path.startsWith('rpc/start_mail_forwarding')) { inbox ||= { token: '3f9a0c1b2d4e', confirm_code: null, confirm_at: null, last_mail_at: null }; return {}; }
+      if (path.startsWith('rpc/stop_mail_forwarding')) { inbox = null; events = []; return null; }
+      if (path.startsWith('rpc/hide_forwarded_event')) { const had = events.some((e) => e.id === opts.body.p_id); events = events.filter((e) => e.id !== opts.body.p_id); return had; }
+      if (path.startsWith('mail_inboxes')) return inbox ? [inbox] : [];
+      if (path.startsWith('forwarded_events')) return events.map((event) => ({ event }));
+      throw new Error(`unexpected ${path}`);
+    }
+  };
+}
+const { loadState } = await import('/src/lib/store.js');
+/** A signed-in account's week, saved, with the policy notice already seen so no sheet opens. */
+const cloudWeek = () => { const st = fresh({ mode: 'cloud' }); st.profile.policySeen = '2099-01-01'; return st; };
+const storedBefore = await loadState();
+const fwdEvent = (title = 'Practice: this week') => ({
+  id: 'mail_fw0123456789abcdef01234567_0', title, start: '2026-12-17T16:30:00', end: '2026-12-17T18:00:00', allDay: false, busy: true,
+  source: 'mail', calendarName: 'From email', url: null,
+  mail: { kind: 'practice', quote: 'Practice is moved to Thursday from 4:30 pm to 6 pm.', from: 'Coach Lee', fromKey: 'lee@school.org', subject: 'This week', date: '2026-12-17', startTime: '16:30', endTime: '18:00', forwarded: true }
+});
+await test('forwarding: a guest is told it needs an account, and is offered nothing to press', () => {
+  fresh({ mode: 'cloud' });
+  app.cloud = fakeCloud({ anonymous: true });
+  const html = Calendars.viewCalendars();
+  ok(html.includes('Forward email to Cadence') && html.includes('Guests cannot forward email'), 'the card says so');
+  ok(!html.includes('data-act="forward-on"'), 'no Get my address button');
+});
+await test('forwarding: an account turns it on, sees its address, Gmail\'s code and the events, drawn as email events', async () => {
+  await saveState(cloudWeek());
+  const cloud = fakeCloud({ events: [fwdEvent('<b id="evil">x</b>')] });
+  app.cloud = cloud;
+  ok(Calendars.viewCalendars().includes('data-act="forward-on"'), 'Get my Cadence address is offered');
+  await Fwd.turnOn();
+  ok(cloud.asked.some(([p, b]) => p === 'rpc/start_mail_forwarding' && typeof b.p_tz === 'string'), 'it sends the time zone');
+  let html = Calendars.viewCalendars();
+  ok(html.includes('3f9a0c1b2d4e@cadencestudy.com'), 'the address');
+  ok(html.includes('1 event from forwarded email'), 'how many events');
+  ok(html.includes('How to forward from Gmail') && html.includes('Forward a copy of incoming mail'), 'the steps');
+  const drawn = Sources.sourceEvents(app.S).filter((e) => e.id.startsWith('mail_fw'));
+  eq(drawn.map((e) => e.source), ['mail'], 'drawn as an email event');
+  // Gmail's code shows once it has come.
+  cloud.rest = ((rest) => async (path, o) => (path.startsWith('mail_inboxes') ? [{ token: '3f9a0c1b2d4e', confirm_code: '123456789', confirm_at: new Date().toISOString(), last_mail_at: new Date().toISOString() }] : rest(path, o)))(cloud.rest);
+  await Fwd.loadForwarding();
+  html = Calendars.viewCalendars();
+  ok(html.includes('Gmail sent a confirmation code: 123456789'), 'the code');
+  noEvil(html, 'the forwarding card');
+});
+await test('forwarding: Delete hides an event in the account, Undo brings it back, and Turn off clears everything', async () => {
+  await saveState(cloudWeek());
+  const cloud = fakeCloud({ events: [fwdEvent()] });
+  app.cloud = cloud;
+  await Fwd.turnOn();
+  const id = fwdEvent().id;
+  ok(Fwd.isForwarded(id), 'a forwarded id');
+  ok(await core.deleteMailEvent(id), 'deleted');
+  eq(Fwd.forwarded().events.length, 0);
+  ok(cloud.asked.some(([p, b]) => p === 'rpc/hide_forwarded_event' && b.p_id === id && b.p_hidden === true), 'hidden in the account');
+  cloud.rest = ((rest) => async (path, o) => (path.startsWith('rpc/hide_forwarded_event') && o.body.p_hidden === false ? true : rest(path, o)))(cloud.rest);
+  eq((await core.undoMailEvent(id)).ok, true, 'Undo');
+  eq(Fwd.forwarded().events.map((e) => e.id), [id]);
+  await Fwd.turnOff();
+  eq([Fwd.forwarded().enabled, Fwd.forwarded().events.length, Fwd.forwarded().address], [false, 0, '']);
+  ok(Calendars.viewCalendars().includes('data-act="forward-on"'), 'it can be turned on again');
+  app.cloud = null;
+});
+await saveState(storedBefore);
+
 const Today = await import('/src/panel/views/today.js');
 const Plan = await import('/src/panel/views/plan.js');
 const Acts = await import('/src/panel/views/activities.js');

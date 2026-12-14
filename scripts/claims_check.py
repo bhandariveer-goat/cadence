@@ -828,7 +828,7 @@ def proof_mail_stays_on_device(root):
     if 'mail: stored.sources?.mail' not in code(root, 'src/panel/core.js'):
         return 'an Undo can now bring back old email events'
     for rel in shipped(root):
-        if rel not in (MAIL, SHARE) and re.search(r"source:\s*'mail'", code(root, rel)):
+        if rel not in (MAIL, SHARE, FWD) and re.search(r"source:\s*'mail'", code(root, rel)):
             return f'{rel} now makes email events of its own'
     # Only these files may handle the stored email events themselves. Anything
     # else reaching for them (a sync, a request, the assistant) has to be added
@@ -850,7 +850,7 @@ def proof_mail_stays_on_device(root):
     example = 'src/site/evening.js'
     if re.search(r'\b(fetch|sendBeacon|XMLHttpRequest|WebSocket|localStorage|sessionStorage|indexedDB|chrome)\b|saveState|/cloud\.js|/sync\.js', code(root, example)):
         return f'{example} holds an email event and can now save or send it'
-    allowed = {MAIL, SHARE, BRIDGE, 'src/panel/core.js', 'src/panel/views/calendars.js', 'src/panel/views/mail.js', example}
+    allowed = {MAIL, SHARE, BRIDGE, 'src/panel/core.js', 'src/panel/views/calendars.js', 'src/panel/views/mail.js', 'src/lib/sources/sources.js', example}
     for rel in shipped(root):
         if rel not in allowed and re.search(r'sources\??\.mail\b', code(root, rel)):
             return f'{rel} now reads the email events (sources.mail)'
@@ -1001,6 +1001,75 @@ def proof_assistant_email_off(root):
 proof_assistant_email_off.shows = 'src/config.js, providers.js, agentspec.js, views/agent.js, netlify/functions/agent.mjs: with emailToAssistant false, no model is offered email or given any'
 
 
+# ------------------------------------------------------------ forwarded email
+FWD = 'src/lib/forwarded.js'
+FWD_FN = 'netlify/functions/inbound-mail.mjs'
+
+
+def proof_forwarding_events_only(root):
+    f, h, schema = code(root, FWD), code(root, FWD_FN), code(root, 'supabase/schema.sql')
+    if not f or not h:
+        return 'the forwarding code is missing'
+    if re.findall(r"^import [^;]*? from '([^']+)';", f, re.M) != ['./sources/gmail.js', './mailEvents.js']:
+        return 'lib/forwarded.js now imports something besides the Gmail reader and the email-event rules'
+    m = re.search(r'\b(fetch|sendBeacon|XMLHttpRequest|WebSocket|EventSource)\b|console\.', f)
+    if m:
+        return f'lib/forwarded.js now uses {m.group(0)}'
+    if re.search(r'console\.|writeFile|getStore|blobs', h):
+        return 'the inbound mail function now logs or stores something'
+    if sorted(set(re.findall(r"rpc\(fetchFn, base, key, '(\w+)'", h))) != ['deliver_forwarded_mail', 'forwarding_inbox']:
+        return 'the inbound mail function now calls something besides its two database functions'
+    if len(re.findall(r'fetchFn\(', h)) != 1 or '`${base}/rest/v1/rpc/${name}`' not in h:
+        return 'the inbound mail function now sends requests somewhere besides the database'
+    if "{ p_key: secret, p_token: token, p_events: events, p_confirm: code }" not in h:
+        return 'the inbound mail function now saves more than the events and the confirmation code'
+    keep = re.search(r'const keep = \(e\) => \(\{(.*?)\n\}\);', f, re.S)
+    if not keep or re.search(r'\btext\b|\bbody\b|\bheaders\b', keep.group(1)):
+        return 'what is kept of a forwarded event now includes the email itself'
+    if "findEvents([message], { now, engine: 'rules', order: 'md' })" not in f:
+        return 'forwarded email is no longer read by the rules alone'
+    table = re.search(r'create table if not exists forwarded_events \((.*?)\n\);', schema, re.S)
+    cols = re.findall(r'^\s+(\w+) ', table.group(1), re.M) if table else []
+    if [c for c in cols if c != 'primary'] != ['user_id', 'id', 'event', 'ends_at', 'hidden', 'arrived_at']:
+        return f'forwarded_events now has the columns {cols}'
+proof_forwarding_events_only.shows = f'{FWD}, {FWD_FN}, supabase/schema.sql: a forwarded email is read by the rules in memory; only its events (and a confirmation code) go to the database, which has no place for the email'
+
+
+def proof_forwarding_off_deletes(root):
+    schema = code(root, 'supabase/schema.sql')
+    fn = re.search(r'create or replace function stop_mail_forwarding\(\).*?end \$\$;', schema, re.S)
+    if not fn or 'delete from forwarded_events where user_id = auth.uid();' not in fn.group(0) or 'delete from mail_inboxes where user_id = auth.uid();' not in fn.group(0):
+        return 'turning forwarding off no longer deletes the address and its events'
+    for t in ('mail_inboxes', 'forwarded_events'):
+        if not re.search(rf'create table if not exists {t} \(\s*user_id uuid (primary key |not null )?references auth\.users\(id\) on delete cascade', schema):
+            return f'{t} is no longer deleted with the account'
+    if "ends_at < now() - interval '2 days'" not in schema or 'order by arrived_at desc offset 300' not in schema:
+        return 'forwarded events are no longer deleted two days after they end, or kept to 300'
+    if "confirm_at > now() - interval '2 days' then r.confirm_code" not in schema or "when confirm_at < now() - interval '2 days' then null" not in schema:
+        return 'the confirmation code is no longer kept for two days only'
+    if 'mails_today >= 100' not in schema:
+        return 'an address no longer refuses email past 100 in a day'
+    if "'rpc/stop_mail_forwarding'" not in code(root, 'src/panel/forwarding.js'):
+        return 'Turn off no longer calls stop_mail_forwarding'
+proof_forwarding_off_deletes.shows = 'supabase/schema.sql, src/panel/forwarding.js: Turn off and deleting the account remove the address and its events; events go two days after they end, codes after two days'
+
+
+def proof_forwarding_accounts_only(root):
+    schema = code(root, 'supabase/schema.sql')
+    fn = re.search(r'create or replace function start_mail_forwarding\(p_tz text\).*?end \$\$;', schema, re.S)
+    if not fn or 'if not registered_account() then raise exception' not in fn.group(0):
+        return 'a guest can now turn forwarding on'
+    for name in ('forwarding_inbox', 'deliver_forwarded_mail'):
+        body = re.search(rf'create or replace function {name}\(.*?end \$\$;', schema, re.S)
+        if not body or "if not mail_key_ok(p_key) then raise exception" not in body.group(0):
+            return f'{name} now runs without the mail service\'s secret'
+    if 'revoke all on mail_inboxes, forwarded_events, mail_delivery_key from anon, authenticated;' not in schema or re.search(r'grant [^;]* on [^;]*mail_delivery_key', schema):
+        return 'the mail secret table is now reachable'
+    if 'grant select on mail_inboxes to authenticated;' not in schema or 'grant select, delete on forwarded_events to authenticated;' not in schema:
+        return 'students can now change their forwarding rows directly'
+proof_forwarding_accounts_only.shows = 'supabase/schema.sql: only an account with an email gets an address; only the mail service, with its secret, can deliver; students can read and delete their own rows and nothing else'
+
+
 INVARIANTS = [
     ('usage-minimal', 'Usage data, if on, sends only a random ID with fixed counts and records named in code, and never anything typed, from the plan, or from email', [proof_usage_payload, proof_usage_no_content]),
     ('usage-totals-only', 'The usage records are read only as totals, by an account on the owners list', [proof_usage_owner_only]),
@@ -1009,7 +1078,10 @@ INVARIANTS = [
     ('assistant-email-not-in-chats', 'If the assistant reads email again, saved chats leave the emails out', [proof_gmail_not_in_chats]),
     ('assistant-email-fields', 'If the assistant reads email again, it gets no address or Gmail ids', [proof_email_fields]),
     ('assistant-email-providers', 'If the assistant reads email again, only a model that does not train on it gets it', [proof_gmail_no_training_model]),
-    ('mail-stays-on-device', 'Events found in email stay on this device and out of the account', [proof_mail_stays_on_device]),
+    ('mail-stays-on-device', 'Events found in Gmail stay on this device and out of the account', [proof_mail_stays_on_device]),
+    ('forwarding-events-only', 'Forwarded email is read by rules in memory, and only its events are saved', [proof_forwarding_events_only]),
+    ('forwarding-off-deletes', 'Turning forwarding off, or deleting the account, deletes the address and its events', [proof_forwarding_off_deletes]),
+    ('forwarding-accounts-only', 'Only an account with an email can forward, and only the mail service can deliver', [proof_forwarding_accounts_only]),
     ('mail-no-network', 'Email events are found without any network request, and nothing about them is logged', [proof_mail_no_network]),
     ('mail-quotes-checked', "Every event's quote is in its email, and its date agrees with the quote", [proof_mail_quotes_checked]),
     ('assistant-never-sees-mail', "The assistant's AI model never sees email events, in the plan or in its tools' answers", [proof_assistant_never_sees_mail]),
@@ -1202,7 +1274,7 @@ CLAIMS = [
      [(PRIVACY, 'attachments, images and links in an email are never opened')],
      [proof_gmail_no_attachments]),
 
-    ('gmail-not-saved', 'The Gmail sign-in is never stored; what is found in email stays in this browser, not in the account',
+    ('gmail-not-saved', 'The Gmail sign-in is never stored; what is found in Gmail stays in this browser, not in the account',
      [(PRIVACY, "the gmail sign-in lasts about an hour and is kept only in memory while cadence is open: it is never written to your device's storage or saved to your account"),
       (PRIVACY, "in your browser's storage only: never in your account or on cadence's server")],
      [proof_gmail_not_saved, proof_mail_stays_on_device]),
@@ -1229,6 +1301,23 @@ CLAIMS = [
     ('website-asks-extension', 'The website shows email events by asking the extension in the same browser, not through the server',
      [(PRIVACY, 'it can show these events by asking the chrome extension directly, inside your browser, not through cadence\'s server')],
      [proof_bridge_only_own_site]),
+
+    ('forwarding-read-not-kept', 'Forwarded email is read once in memory by rules, not an AI model, and only its events are saved',
+     [(PRIVACY, "the server reads it once, in memory, the same way the extension reads gmail"),
+      (PRIVACY, 'no ai model reads it, and it is not sent to any ai company'),
+      (PRIVACY, 'then the email is dropped: its text is not saved, logged or sent anywhere else, and no one at cadence reads it')],
+     [proof_forwarding_events_only, proof_mail_quotes_checked]),
+
+    ('forwarding-kept-and-deleted', 'Forwarded events are kept until two days after they end, codes for two days, and Turn off deletes everything',
+     [(PRIVACY, 'events are deleted two days after they end, and no more than 300 are kept'),
+      (PRIVACY, 'only the code is kept, for two days'),
+      (PRIVACY, 'your cadence address stops working, and everything found through it is deleted'),
+      (PRIVACY, 'an address can receive up to 100 emails a day; more are refused')],
+     [proof_forwarding_off_deletes]),
+
+    ('forwarding-accounts-only', 'Forwarding needs an account with an email',
+     [(PRIVACY, 'forwarding is optional, needs an account with an email')],
+     [proof_forwarding_accounts_only]),
 
     ('gmail-disconnect', 'Disconnecting Gmail makes this device forget it at once',
      [(PRIVACY, 'disconnecting gmail under calendars forgets it straight away')],
@@ -1306,6 +1395,8 @@ NOT_CHECKED = [
     "That the live Supabase project matches supabase/schema.sql. It was applied and compared by hand on the day it was last changed, and rolled-back tests were run against it; this script reads the file only.",
     "That deleting an account really empties the live database. The script checks the code path and that every table cascades. On 2 November 2026 a rolled-back run against the live project (two accounts, with a plan, check-ins, kudos, nudges, a partnership, an invite, and a club with a post) left none of the deleted account's rows, passed the club to the other member, and kept the other account's data. It is a one-off run, not repeated by this script.",
     "That browsers and extensions behave as the page describes (for example, Chrome sending speech to Google).",
+    "That Cloudflare passes forwarded email straight on, as its Email Routing documentation says, and that the Worker running there is cloudflare/email-worker.js. Both are set up by hand in Cloudflare (docs/EMAIL_FORWARDING.md).",
+    "That forwarding works end to end from a real Gmail account, including Gmail's confirmation email. The tests use an email shaped like Gmail's; a live run is in docs/EMAIL_FORWARDING.md.",
     "That Gemini's paid plan, Anthropic's API and Groq do not train on what they receive, as each company's terms say (Groq: Services Agreement section 4.2, June 2026). The script checks that email is offered only with those.",
     "That Groq's zero data retention setting is switched on in Groq's console. GROQ_RETENTION=zero in Netlify is the owner's word for it; the script checks that Groq is never used without that word.",
     "That every way an email can hide text is caught. Cadence removes the common ones (hidden, aria-hidden, display:none, zero size or opacity, and simple .class or #id rules in a style block); the page says \"where Cadence can tell\".",

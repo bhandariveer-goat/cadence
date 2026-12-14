@@ -13,6 +13,6 @@
 // the date and say what changed.
 
 export const POLICY_CHANGE = {
-  date: '2026-12-12',
-  what: 'You can now use Cadence as a guest, and a guest\'s week is saved to Cadence\'s database under a random ID, with no name or email. Where Cadence offers Google sign-in, Google sends your name, email address and profile picture address. Deleting an account now asks you to type DELETE and show who you are.'
+  date: '2026-12-14',
+  what: 'You can now forward email to your own Cadence address. If you turn it on, Cloudflare receives that email for Cadence, Cadence\'s server reads it to find events (no AI model reads it), and only the events are saved in your account. The email itself is not saved.'
 };

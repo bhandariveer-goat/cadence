@@ -57,7 +57,7 @@ async function autoSync() {
   if (!state.profile?.onboarded) return;
   // Events found in email are not a calendar: they are read by an open
   // Cadence page, never here (lib/mailEvents.js).
-  const enabled = Object.entries(state.sources || {}).some(([id, s]) => id !== 'mail' && s?.enabled);
+  const enabled = Object.entries(state.sources || {}).some(([id, s]) => id !== 'mail' && id !== 'forwarded' && s?.enabled);
   if (!enabled) return;
   try {
     // No one is watching here, so Google is never asked to show its sign-in

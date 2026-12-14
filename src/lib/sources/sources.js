@@ -8,7 +8,7 @@
 import * as canvasFeed from './canvasFeed.js';
 import * as google from './googleCalendar.js';
 import { readICS, icsNotes } from '../calendar.js';
-import { inLocalTime } from '../mailEvents.js';
+import { inLocalTime, contentKey } from '../mailEvents.js';
 import { withLock, loadState } from '../store.js';
 
 export const SOURCE_META = {
@@ -178,15 +178,21 @@ export function applyImported(state, id, { assignments = [], events = [] }) {
     time (lib/mailEvents.js localTimes). */
 export function sourceEvents(state) {
   const out = [];
+  // The same email can reach Cadence twice, read in Gmail by the extension and
+  // forwarded: its event is drawn once.
+  const fromMail = new Set(((state.sources?.mail?.enabled && state.sources.mail.events) || []).map(contentKey));
   for (const [id, s] of Object.entries(state.sources || {})) {
     if (!s?.enabled) continue;
-    for (const e of s.events || []) out.push(id === 'mail' ? inLocalTime({ ...e, source: id }) : { ...e, source: e.source || id });
+    for (const e of s.events || []) {
+      if (id === 'forwarded' && fromMail.has(contentKey(e))) continue;
+      out.push(id === 'mail' ? inLocalTime({ ...e, source: id }) : id === 'forwarded' ? inLocalTime(e) : { ...e, source: e.source || id });
+    }
   }
   return out;
 }
 
-/** Is this source a calendar? Everything under sources is, except the events found in email. */
-export const isCalendar = (id) => id !== 'mail';
+/** Is this source a calendar? Everything under sources is, except the events found in email, read or forwarded. */
+export const isCalendar = (id) => id !== 'mail' && id !== 'forwarded';
 
 /** Assignments the feed knows about, merged into tasks by the replanner. */
 export function sourceAssignments(state) {
