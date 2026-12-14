@@ -299,15 +299,18 @@ main {
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .ghost-btn { display: none; }
-.ask-btn, .streak-chip {
+.ask-btn, .streak-chip, .sync-btn {
   position: relative; display: inline-flex; align-items: center; gap: var(--s2); height: 36px; padding: 0 var(--s3);
   border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--surface); color: var(--text);
   font-size: var(--t-sm); font-weight: 500; white-space: nowrap;
   transition: background-color var(--m2) ease, border-color var(--m2) ease;
 }
-.ask-btn::after, .streak-chip::after, .avatar-btn::after, .ghost-btn::after { content: ""; position: absolute; inset: -4px; }
+.ask-btn::after, .streak-chip::after, .sync-btn::after, .avatar-btn::after, .ghost-btn::after { content: ""; position: absolute; inset: -4px; }
 .ask-btn svg { color: var(--accent-strong); }
-.ask-btn:hover, .streak-chip:hover { background: var(--surface-2); }
+.ask-btn:hover, .streak-chip:hover, .sync-btn:hover { background: var(--surface-2); }
+.sync-btn { font-weight: 600; }
+.sync-btn svg { color: var(--text-2); }
+.sync-btn.spin svg { animation: spin 1s linear infinite; }
 .ask-btn { border-color: color-mix(in srgb, var(--accent) 40%, var(--line-strong)); background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
 .ask-btn:hover { background: color-mix(in srgb, var(--accent) 16%, var(--surface)); }
 .ask-btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
@@ -323,6 +326,8 @@ main {
 }
 .avatar-btn:hover { background: var(--surface-3); }
 @media (max-width: 479.98px) { .ask-btn span { display: none; } .ask-btn { width: 36px; padding: 0; justify-content: center; } }
+/* Sync keeps its word on a phone: it is the button that matters most. Only the narrowest screens drop it. */
+@media (max-width: 359.98px) { .sync-btn span { display: none; } .sync-btn { width: 36px; padding: 0; justify-content: center; } }
 
 kbd {
   display: inline-block; min-width: 20px; padding: 0 var(--s1); border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: var(--r-sm);
@@ -435,6 +440,22 @@ button.card.tap:hover, .card.tap[role="button"]:hover { border-color: var(--line
 .card-title { font-size: var(--t-body); font-weight: 600; line-height: 1.4; }
 .card-sub { margin-top: var(--s1); color: var(--text-2); font-size: var(--t-sm); }
 .card-sub.mt0 { margin-top: 0; }
+/* The side column is narrow: a long button label wraps instead of running out of its card. */
+.side .btn { max-width: 100%; white-space: normal; text-align: center; }
+
+/* Today: Canvas, a calendar and email, one row each, until all three are connected. */
+.connect { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.connect-head { padding: var(--s4) var(--s4) var(--s3); }
+.connect-head h2, .connect-head p { margin: 0; }
+.connect-head p { margin-top: var(--s1); }
+.connect-head + .integration { border-top: 1px solid var(--line); }
+.connect .integration .btn { flex: none; }
+.connect-foot { padding: var(--s1) var(--s3) var(--s2); border-top: 1px solid var(--line); }
+@media (max-width: 479.98px) {
+  .connect .integration { flex-wrap: wrap; align-items: flex-start; }
+  .connect .integration .grow { flex: 1 1 calc(100% - 40px - var(--s3)); }
+  .connect .integration .btn { margin-left: calc(40px + var(--s3)); }
+}
 
 /* ---------------------------------------------------------- today hero */
 /* The top of Today: the date, the greeting, one sentence about the day, and

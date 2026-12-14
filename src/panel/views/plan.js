@@ -18,7 +18,7 @@ import { fmtMinutes, fmtTime, fmtDay, dateKey, addDays, atTime, uid, MIN, DAY, c
 import {
   svg, I, esc, sheet, toast, flash, colorFor, dueLabel, longDay, timeSelect, plural, toLocalInput
 } from '../ui.js';
-import { ART } from './parts.js';
+import { ART, riskNames } from './parts.js';
 import { stepSchedule, ensureGuide } from './guide.js';
 import { clockOf, dayWord } from '../../lib/agentops.js';
 import { atRisk, settleBlock } from '../../lib/scheduler.js';
@@ -476,8 +476,8 @@ export function weekShape() {
   return `
     ${unplaced.length ? `<div class="card warm">
       <div class="card-title">${assigned.length ? (assigned.every((u) => u.late) ? 'Planned, but after it is due' : 'No free time left') : 'No free time left for practice'}</div>
-      <div class="card-sub">${unplaced.slice(0, 3).map((u) => `${esc(u.title)}${u.due && !u.commitmentId ? `, due ${esc(dayWord(dateKey(new Date(u.due))))}` : ''}`).join('. ')}${unplaced.length > 3 ? `, and ${unplaced.length - 3} more` : ''}.</div>
-      <button class="btn small primary mt3" data-act="agent-open" data-seed="${assigned.length ? 'I can do more on ' : ''}">${assigned.length ? 'Tell Cadence when you have more time' : 'Ask Cadence to move things'}</button>
+      <div class="card-sub">${riskNames(unplaced)}${unplaced.length > 2 ? `, and ${unplaced.length - 2} more` : ''}.</div>
+      <button class="btn small soft mt3" data-act="agent-open" data-seed="${assigned.length ? 'I can do more on ' : ''}">${assigned.length ? 'Ask Cadence to fit it in' : 'Ask Cadence to move things'}</button>
     </div>` : `<div class="card good"><div class="card-title">Everything fits</div>
       <div class="card-sub">Every assignment lands before it is due${(app.S.plan?.stretchDays || []).some((d) => d >= today) ? ', with some days heavier than usual (marked below)' : ''}.</div></div>`}
 

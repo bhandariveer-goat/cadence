@@ -6,6 +6,16 @@ import { weekProgress, weekStreak, KINDS, isFixed } from '../../lib/habits.js';
 import { fmtTime, fmtMinutes, dateKey } from '../../lib/util.js';
 import { ring, svg, I, KIND_ICON, esc, colorFor, range, plural, activityColor } from '../ui.js';
 import { MARK } from '../shell.js';
+import { dayWord } from '../../lib/agentops.js';
+
+/** Work planned after it is due (or with no free time at all), named for a
+    card: "Demo Day (due tomorrow, done Thursday) and Museum Exhibit (due
+    tomorrow, done Friday)". The first two; the card says how many more. */
+export function riskNames(risk) {
+  const assigned = risk.filter((u) => !u.commitmentId);
+  return (assigned.length ? assigned : risk).slice(0, 2).map((u) => `${esc(u.title)}${u.due && !u.commitmentId
+    ? ` (due ${esc(dayWord(dateKey(new Date(u.due))))}${u.late && u.finishes ? `, done ${esc(dayWord(dateKey(new Date(u.finishes))))}` : ''})` : ''}`).join(' and ');
+}
 
 // The Cadence mark, for the few places that need to say whose screen this is
 // (sign-in, the first run). It replaced a drawn illustration: an empty screen

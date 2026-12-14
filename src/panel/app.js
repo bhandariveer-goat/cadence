@@ -4,10 +4,10 @@
 
 import { mountShell } from './shell.js';
 import {
-  app, boot, setRender, go, back, push, activeTab, runningSession, findSession, syncCanvas, insideCanvas, STANDALONE, DEMO, EMBEDDED, signedIn, planConflict, pendingInvite
+  app, boot, setRender, go, back, push, activeTab, runningSession, findSession, syncEverything, syncBusy, connections, STANDALONE, DEMO, EMBEDDED, signedIn, planConflict, pendingInvite
 } from './core.js';
 import { showUpStreak } from '../lib/habits.js';
-import { svg, I, mmss, toast, $, isWide, isDesktop, esc, installTips, installFieldHelpers } from './ui.js';
+import { svg, I, mmss, toast, $, isWide, isDesktop, esc, ago, installTips, installFieldHelpers } from './ui.js';
 
 import * as today from './views/today.js';
 import * as plan from './views/plan.js';
@@ -115,8 +115,7 @@ function renderApp() {
     $('#demo-bar').hidden = !DEMO || EMBEDDED;
     if (DEMO) $('#demo-exit').href = signin.pageUrl('app.html');
     $('#tabs').hidden = !!gate;
-    $('#btn-sync').hidden = !insideCanvas || !!gate;
-    $('#btn-sync').classList.toggle('spin', app.syncing);
+    renderSync(!!gate || teacher);
     $('#btn-close').hidden = STANDALONE;
     $('#btn-cmd').hidden = !isDesktop() || !!gate;
     renderStreak(!!gate || teacher);
@@ -196,6 +195,24 @@ function renderStreak(hide) {
   chip.setAttribute('aria-label', `${s.days}-day streak${s.freezes ? `, ${s.freezes} freezes` : ''}`);
   chip.dataset.tip = `${s.days}-day streak`;
   chip.innerHTML = `${svg(I.flame, 16)}<span>${s.days}</span>`;
+}
+
+/** The Sync button in the header, always in view, since reading Canvas, the
+    calendar and email by itself is what Cadence is for. "Connect" until one
+    of them is connected (it then opens the Calendars screen); the arrows turn
+    while anything is being read. */
+function renderSync(hide) {
+  const btn = $('#btn-sync');
+  btn.hidden = hide;
+  if (hide) return;
+  const c = connections();
+  const on = [c.canvas, c.calendar, c.email].filter((x) => x.on);
+  const busy = syncBusy();
+  const last = on.map((x) => x.at).filter(Boolean).sort().at(-1);
+  btn.classList.toggle('spin', busy);
+  btn.querySelector('span').textContent = on.length ? 'Sync' : 'Connect';
+  btn.setAttribute('aria-label', on.length ? 'Sync Canvas, your calendar and email' : 'Connect Canvas, your calendar and email');
+  btn.dataset.tip = busy ? 'Syncing…' : on.length ? (last ? `Synced ${ago(last)}` : 'Read everything again now') : 'Connect Canvas, your calendar and email';
 }
 
 /** Light or dark, one click away where the header has room for it. The same
@@ -366,7 +383,7 @@ document.addEventListener('submit', (ev) => {
     .finally(() => { delete form.dataset.busy; });
 }, true);
 
-$('#btn-sync').addEventListener('click', () => syncCanvas());
+$('#btn-sync').addEventListener('click', () => syncEverything());
 $('#btn-close').addEventListener('click', () => window.parent.postMessage({ type: 'cadence:close' }, '*'));
 $('#sheet').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 

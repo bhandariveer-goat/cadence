@@ -2,12 +2,13 @@
 // the crew. Nothing else. Every other detail is one tap deeper.
 
 import {
-  app, currentSession, runningSession, nextFutureSession, commitmentById, plannable, loadCrew, persist, go, push, insideCanvas, DEMO
+  app, currentSession, runningSession, nextFutureSession, commitmentById, plannable, loadCrew, persist, go, push, insideCanvas, DEMO, connections
 } from '../core.js';
-import { cloudConfigured } from '../../config.js';
+import { cloudConfigured, CONFIG } from '../../config.js';
+import { google } from '../../lib/sources/sources.js';
 import { weekProgress, pendingCheckins, showUpStreak, sessionMinutes, weekStart, weeklyReview, activeDates } from '../../lib/habits.js';
 import { dateKey, fmtTime, fmtMinutes, fmtDay, addDays, fmtClock } from '../../lib/util.js';
-import { ringsDeck, timeline, ART, commitmentIcon } from './parts.js';
+import { ringsDeck, timeline, ART, commitmentIcon, riskNames } from './parts.js';
 import { svg, I, esc, greeting, avatar, ago, colorFor, mmss, plural, KIND_ICON, dueLabel, isWide, isDesktop, activityColor } from '../ui.js';
 import { dayWord } from '../../lib/agentops.js';
 import { atRisk } from '../../lib/scheduler.js';
@@ -39,6 +40,7 @@ export function viewToday() {
       <p class="hero-sum">${summaryLine()}</p>
     </section>
 
+    ${connectCard()}
     ${nudge ? nudgeBanner(nudge) : ''}
     ${sundayCard() || nextStepCard()}
     ${cur ? nowCard(cur) : restCard()}
@@ -103,18 +105,55 @@ function sundayCard() {
 }
 
 /**
- * One suggestion at a time, for whatever matters most next: homework coming in
- * by itself, then not losing the plan. Each can be put away for good.
+ * Canvas, a calendar and email: what Cadence reads by itself, so it is the
+ * first thing on Today until all three are connected. One row each, with its
+ * own button; the first one still to connect gets the main button. "Not now"
+ * puts the card away for a week (the Sync button in the header stays). A
+ * student who said their school has no Canvas is not asked about it again.
+ */
+function connectCard() {
+  const S = app.S;
+  if (DEMO || S.settings?.role === 'teacher') return '';
+  const p = S.prompts || {};
+  if (p.connect && Date.now() - p.connect < 7 * 86400000) return '';
+  const c = connections(S);
+  const store = /^https:\/\/chromewebstore\.google\.com\//.test(CONFIG.site?.extensionUrl || '') ? CONFIG.site.extensionUrl : '';
+  const canAdd = !google.available() && store && /Chrome\//.test(navigator.userAgent) && !/Mobile|Android/.test(navigator.userAgent);
+  const rows = [
+    !p.canvas && { id: 'canvas', icon: I.canvas, name: 'Canvas', ...c.canvas, what: 'Every assignment and due date, as soon as it is posted', act: 'canvas-feed-sheet', label: 'Connect Canvas' },
+    { id: 'calendar', icon: I.cal, name: 'Calendar', ...c.calendar, what: 'Practices, games and appointments, so nothing is planned on top of them', act: 'calendar-setup', label: 'Connect calendar' },
+    { id: 'email', icon: I.mail, name: 'Email', ...c.email,
+      what: google.available() ? 'Events in your Gmail, like a practice moved to Thursday, read on this computer' : 'Events in your Gmail, like a practice moved to Thursday. Read by the Cadence Chrome extension',
+      act: google.available() ? 'gmail-connect' : 'open-calendars', label: 'Connect email', href: canAdd ? store : '' }
+  ].filter(Boolean);
+  if (rows.every((r) => r.on)) return '';
+  const first = rows.find((r) => !r.on);
+  return `<section class="card flush connect" aria-labelledby="connect-title">
+    <div class="connect-head">
+      <h2 class="card-title" id="connect-title">Connect Canvas, your calendar and email</h2>
+      <p class="card-sub">Cadence plans around what it can see. Connect each one once and your week stays up to date on its own.</p>
+    </div>
+    ${rows.map((r) => `<div class="integration">
+      <span class="ic ${r.on ? 'ok' : ''}">${svg(r.on ? I.check : r.icon, 18)}</span>
+      <div class="grow"><div class="t">${r.name}</div>
+        <div class="m">${r.on ? `Connected${r.error ? ', but it needs attention' : r.at ? ` · synced ${esc(ago(r.at))}` : ''}` : r.what}</div></div>
+      ${r.on ? (r.error ? '<button class="btn small soft" data-act="open-calendars">Fix it</button>' : '')
+        : r.href ? `<a class="btn small ${r === first ? 'primary' : 'soft'}" href="${esc(r.href)}" target="_blank" rel="noopener noreferrer">Add to Chrome</a>`
+        : `<button class="btn small ${r === first ? 'primary' : 'soft'}" data-act="${r.act}">${r.label}</button>`}
+    </div>`).join('')}
+    <div class="connect-foot"><button class="btn ghost small" data-act="prompt-dismiss" data-key="connect">Not now</button></div>
+  </section>`;
+}
+
+/**
+ * One suggestion at a time, for whatever matters most next: not losing the
+ * plan. It can be put away for a week. (Connecting Canvas is the card above.)
  */
 function nextStepCard() {
   const S = app.S;
   if (DEMO) return '';
   const p = S.prompts || {};
   const tasks = Object.values(S.tasks || {});
-  const fromCanvas = tasks.some((t) => t.source === 'canvas' || t.source === 'canvas-feed');
-  if (!insideCanvas && !S.sources?.canvasFeed?.enabled && !fromCanvas && !p.canvas) {
-    return stepCard('canvas', 'Bring in your Canvas assignments', 'One link from Canvas, and every due date comes in and keeps coming in on its own.', 'Connect Canvas', 'canvas-feed-sheet', 'No Canvas at my school');
-  }
   const age = Date.now() - +new Date(S.account?.createdAt || Date.now());
   const worth = S.sources?.canvasFeed?.enabled || tasks.filter((t) => plannable(t)).length >= 3 || age > 86400000;
   if (S.account?.mode === 'local' && cloudConfigured() && worth && !(p.email && Date.now() - p.email < 7 * 86400000)) {
@@ -227,7 +266,7 @@ function restCard() {
 function roomCard(risk) {
   const assigned = risk.filter((u) => !u.commitmentId);
   const late = assigned.filter((u) => u.late);
-  const names = (assigned.length ? assigned : risk).slice(0, 2).map((u) => `${esc(u.title)}${u.due && !u.commitmentId ? ` (due ${esc(dayWord(dateKey(new Date(u.due))))}${u.late ? `, done ${esc(dayWord(dateKey(new Date(u.finishes))))}` : ''})` : ''}`).join(' and ');
+  const names = riskNames(risk);
   const title = late.length === assigned.length && assigned.length ? 'Planned, but after it is due' : assigned.length ? 'No free time left for this' : 'No free time left for practice';
   const what = assigned.length ? 'Everything else is planned. Tell Cadence a night you can do more, or which one can wait.' : 'Homework took the time. Nothing with a due date is at risk.';
   return `<div class="card warm">

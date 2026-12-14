@@ -103,7 +103,7 @@ export function viewOnboarding() {
       ? 'Your assignments come in from Canvas on their own.'
       : S.sources?.canvasFeed?.enabled
         ? 'Your Canvas assignments are in, and new ones arrive on their own.'
-        : 'You can connect Canvas any time from Calendars in your account, or add assignments yourself.'}</p>
+        : 'You can connect Canvas any time with Connect at the top of the screen, or add assignments yourself.'}</p>
     ${foot('Show me my week', true)}
   </div>`;
 }

@@ -1549,7 +1549,7 @@ export async function loadCrew({ force = false } = {}) {
     means the guide is fetched again. Unless `quiet`, the toast says how many
     came in. */
 export async function syncCanvas({ quiet = false } = {}) {
-  if (app.syncing || !insideCanvas) return;
+  if (app.syncing || !insideCanvas) return null;
   const { toast } = await import('./ui.js');
   app.syncing = true; render();
   try {
@@ -1601,8 +1601,10 @@ export async function syncCanvas({ quiet = false } = {}) {
     });
     if (!quiet) toast(added ? `Added ${added} new assignment${added === 1 ? '' : 's'} from Canvas` : "You're caught up with Canvas");
     refineWithAI();
+    return { ok: true, added };
   } catch (e) {
     if (!quiet) toast(e.message || "Couldn't reach Canvas just now");
+    return { ok: false, error: e.message || "Couldn't reach Canvas just now" };
   } finally {
     app.syncing = false; render();
   }
@@ -1659,6 +1661,65 @@ export function learnedNotes() {
 }
 
 // ------------------------------------------------------- calendar sources
+
+const CALENDARS = ['google', 'googleFeed', 'outlookFeed', 'icloudFeed'];
+
+/**
+ * The three things Cadence reads by itself, for the header's Sync button and
+ * the card on Today: Canvas (read by the extension inside Canvas, or the feed
+ * link), a calendar (Google, or a Google, Outlook or iCloud link) and email
+ * (Gmail, read by the extension; the website shows the extension's copy).
+ * Each is {on, at, error}: connected, when it last synced, what went wrong.
+ */
+export function connections(st = app.S) {
+  const src = st?.sources || {};
+  const cal = CALENDARS.filter((id) => src[id]?.enabled);
+  return {
+    canvas: insideCanvas ? { on: true, at: st?.lastSync || null, error: null }
+      : { on: !!src.canvasFeed?.enabled, at: src.canvasFeed?.lastSync || null, error: src.canvasFeed?.error || null },
+    calendar: { on: cal.length > 0, at: cal.map((id) => src[id].lastSync).filter(Boolean).sort().at(-1) || null, error: cal.map((id) => src[id].error).find(Boolean) || null },
+    email: { on: !!src.mail?.enabled, at: src.mail?.lastSync || null, error: src.mail?.error || null }
+  };
+}
+
+/** Is anything being read right now (for the Sync button's turning arrows)? */
+export const syncBusy = () => !!(app.syncingAll || app.syncing || app.sourcesSyncing || app.mailRunning);
+
+/**
+ * The header's Sync button: Canvas, the calendars and email, read again now,
+ * then one line saying how it went. With nothing connected yet it opens the
+ * Calendars screen instead, where each one is connected.
+ */
+export async function syncEverything() {
+  const { toast } = await import('./ui.js');
+  if (DEMO) { toast('In your own Cadence, this reads Canvas, your calendar and your email again.'); return; }
+  const c = connections();
+  if (!c.canvas.on && !c.calendar.on && !c.email.on) { push('calendars'); return; }
+  if (syncBusy()) return;
+  app.syncingAll = true;
+  render();
+  const failed = [];
+  let added = 0;
+  const fail = (what) => (e) => { failed.push(`${what}: ${e?.message || 'it could not be reached'}`); };
+  try {
+    await Promise.all([
+      insideCanvas ? syncCanvas({ quiet: true }).then((r) => { if (r && !r.ok) failed.push(`Canvas: ${r.error}`); added = r?.added || 0; }, fail('Canvas')) : null,
+      refreshSources({ quiet: true }).then((res) => {
+        for (const [id, r] of Object.entries(res || {})) if (!r.ok) failed.push(`${SOURCE_META[id]?.short || 'A calendar'}: ${r.error}`);
+      }, fail('Calendars')),
+      mailReady() ? refreshMail({ quiet: true }).catch(fail('Email'))
+        : (c.email.on && !inExtension()) ? import('./mailbridge.js').then((b) => b.syncFromExtension()).catch(fail('Email')) : null
+    ]);
+  } finally {
+    app.syncingAll = false;
+    render();
+  }
+  const names = [c.canvas.on && 'Canvas', c.calendar.on && 'your calendar', c.email.on && 'your email'].filter(Boolean);
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  toast(failed.length ? `Synced, except ${failed[0]}`
+    : added ? `Added ${added} new assignment${added === 1 ? '' : 's'} from Canvas`
+      : `You're caught up with ${list}`);
+}
 
 /**
  * Pull every connected calendar, cache what came back, and re-plan around it.

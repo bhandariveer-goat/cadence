@@ -189,6 +189,48 @@ await test('with no assignments, School says so and offers to connect Canvas', (
   const html = Plan.viewPlan();
   ok(html.includes('No assignments yet') && html.includes('data-act="canvas-feed-sheet"'));
 });
+await test('Today leads with Canvas, a calendar and email until all three are connected; "Not now" puts it away', () => {
+  const st = fresh();
+  const names = () => [...dom(Today.viewToday()).querySelectorAll('.connect .integration .t')].map((e) => e.textContent);
+  let card = dom(Today.viewToday()).querySelector('.connect');
+  ok(card, 'no card');
+  eq(names(), ['Canvas', 'Calendar', 'Email']);
+  eq(card.querySelectorAll('.btn.primary').length, 1, 'main buttons');
+  ok(card.querySelector('.btn.primary[data-act="canvas-feed-sheet"]'), 'Canvas is not the main button');
+  st.sources.canvasFeed = { ...st.sources.canvasFeed, enabled: true, lastSync: new Date().toISOString() };
+  card = dom(Today.viewToday()).querySelector('.connect');
+  ok(/Connected · synced/.test(card.textContent), 'Canvas does not say it is connected');
+  ok(card.querySelector('.btn.primary[data-act="calendar-setup"]'), 'the calendar is not next');
+  st.sources.googleFeed = { ...st.sources.googleFeed, enabled: true };
+  st.sources.mail = { ...(st.sources.mail || {}), enabled: true };
+  ok(!dom(Today.viewToday()).querySelector('.connect'), 'all three connected, and the card is still there');
+  st.sources.mail.enabled = false;
+  st.prompts = { connect: Date.now() };
+  ok(!dom(Today.viewToday()).querySelector('.connect'), '"Not now" did not put it away');
+  st.prompts = { connect: Date.now() - 8 * 86400000, canvas: Date.now() };
+  eq(names(), ['Calendar', 'Email'], 'a school with no Canvas');
+  st.settings.role = 'teacher';
+  ok(!dom(Today.viewToday()).querySelector('.connect'), 'shown to a teacher');
+});
+await test('connections() says what is connected and what is wrong; the header button says Connect, then Sync', () => {
+  const st = fresh();
+  eq(Object.values(core.connections(st)).map((c) => c.on), [false, false, false]);
+  st.sources.outlookFeed = { ...st.sources.outlookFeed, enabled: true, lastSync: '2026-12-01T00:00:00.000Z', error: 'Not found' };
+  st.sources.mail = { ...(st.sources.mail || {}), enabled: true, lastSync: '2026-12-02T00:00:00.000Z' };
+  const c = core.connections(st);
+  eq([c.canvas.on, c.calendar.on, c.calendar.at, c.calendar.error, c.email.on], [false, true, '2026-12-01T00:00:00.000Z', 'Not found', true]);
+  ok(!core.syncBusy());
+});
+await test('work planned after it is due is named the same way on Today and beside the Calendar', async () => {
+  const { riskNames } = await import('/src/panel/views/parts.js');
+  const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); d.setHours(9, 0, 0, 0); return d.toISOString(); };
+  const late = [{ title: 'Demo Day', due: day(1), late: true, finishes: day(4) }, { title: EVIL, due: day(1), late: true, finishes: day(5) }, { title: 'Essay', due: day(2), late: true, finishes: day(3) }];
+  const said = riskNames(late);
+  ok(/^Demo Day \(due tomorrow, done \w+\) and /.test(said), said);
+  ok(!said.includes('Essay'), 'more than two named');
+  noEvil(said, 'late work');
+  eq(riskNames([{ title: 'Piano', commitmentId: 'piano' }]), 'Piano');
+});
 await test('assignments are grouped, an opened one shows its steps, and titles are text', () => {
   const st = fresh();
   const rows = dom(Plan.viewPlan()).querySelectorAll('.task');
