@@ -1,7 +1,8 @@
 # Testing
 
 How Cadence is tested, what the tests found, and what is still not covered.
-Written 2026-12-03, updated 2026-12-07 after an engineering audit of the whole
+Written 2026-12-03, updated 2026-12-13 with unit tests for the
+remaining modules, and 2026-12-07 after an engineering audit of the whole
 codebase.
 
 ## Running the tests
@@ -34,6 +35,8 @@ cp scripts/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
 | `mail_core_test.html` | Unit | Email reading core | 14 |
 | `sync_test.html` | Subsystem | Saving on this device and to the account (several open pages, a lost answer, sign-in links, signing out in another tab, error wording), Canvas tasks saved under an old key, and Crew requests and club goals | 31 |
 | `accounts_test.html` | Subsystem | Guests, a guest becoming an account (same ID), an existing email, keep both, an answer lost after it worked, signing out (set aside), deleting (the word, a recent sign-in, a lost answer), a school web filter, Google (stand-in Supabase: `scripts/fake_supabase.js`) | 23 |
+| `units_test.html` | Unit | What to do first, saved chats, the Groq translation, what Cadence remembers, and assignment guides | 36 |
+| `views_test.html` | Unit and subsystem | Each screen module drawn from a fixed plan, and the buttons that decide something (deleting, the save card, the tour, calendar setup); `app.js` in a frame | 43 |
 | `canvas_sync_test.html` | End to end | The real panel in a frame, with this page standing in for a Canvas page: work deleted or dismissed in Canvas, and a page that says it is another site | 2 |
 | `bridge_test.html` | Unit | How the panel asks Canvas for things inside the extension: only over Chrome's own tab messaging, never by window messages | 3 |
 | `mail_bridge_test.html` | Subsystem | Email between the extension and the website | 11 |
@@ -44,7 +47,8 @@ cp scripts/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
 | `e2e_test.html` | End to end | The real demo app and homepage, clicked through, with markup typed into every field | 9 |
 | `flows_test.html` | End to end | The main flows with their results checked (an activity added, renamed, checked in on and removed; an assignment typed, finished and reopened; the calendar, assistant, palette and theme; starting and finishing a work block), a crawler that presses every button and answers every sheet on every screen, and a new student: the three ways in, Continue as Guest, setup with its Canvas screen, the save-your-progress card, the guest making an account, signing out and back in, a Canvas link, a Crew club, the Sunday card, and deleting the account step by step | 46 |
 
-In all, 719 tests and 52 reader cases. Line coverage is 78.9% (see
+In all, 834 tests and 52 reader cases. Every module under `src` and
+`netlify/functions` is run by at least one of these pages. Line coverage is 82.2% (see
 [COVERAGE.md](COVERAGE.md)).
 
 Each page mixes three kinds of test:
@@ -90,6 +94,7 @@ passes now.
 
 | Where | Bug | Effect on a student |
 | --- | --- | --- |
+| `src/lib/memory.js` | A note starting with the word "note" lost it ("note cards help me study" was kept as "cards help me study") | The assistant was told something the student did not say |
 | `netlify/functions/canvas-feed.mjs` | A calendar link to `localhost.` (with a trailing dot) got past the address check, including through a redirect | The server could be pointed at its own machine |
 | `netlify/functions/canvas-feed.mjs` | A calendar answer with no stated size was read fully into memory before its size was checked | An endless answer could crash the function |
 | `netlify/functions/agent.mjs` | The Claude path had no time limit, unlike Gemini and Groq | A slow answer showed the host's error page, and the question was not given back |

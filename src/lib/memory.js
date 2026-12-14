@@ -63,7 +63,7 @@ const PRIVATE = /[\w.+-]+@[\w-]+\.[\w.]+|\b\d[\d\s().-]{7,}\d\b|https?:\/\/|\bpa
  */
 export function addNote(state, text, by = 'you', now = new Date()) {
   const m = memoryOf(state);
-  const clean = String(text || '').replace(/\s+/g, ' ').trim().replace(/^(remember( that)?|note( that)?)[:,]?\s+/i, '');
+  const clean = String(text || '').replace(/\s+/g, ' ').trim().replace(/^(remember( that)?[:,]?|note( that[:,]?|[:,]))\s+/i, '');
   if (clean.length < 3) return { error: 'That note is empty.' };
   if (clean.length > LIMITS.noteChars) return { error: `Keep a note under ${LIMITS.noteChars} characters.` };
   if (PRIVATE.test(clean)) return { error: 'Cadence does not keep contact details, links or passwords in its memory.' };

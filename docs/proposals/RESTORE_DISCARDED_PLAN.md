@@ -1,6 +1,6 @@
 # Proposal: restore a plan that was not chosen
 
-Status: not built. Related: [STATE_AND_SYNC](../design/STATE_AND_SYNC.md).
+Status: built another way (December 2026): the plan not chosen is set aside in this browser for 30 days. See [ACCOUNTS](../design/ACCOUNTS.md). Related: [STATE_AND_SYNC](../design/STATE_AND_SYNC.md).
 
 ## Problem
 
