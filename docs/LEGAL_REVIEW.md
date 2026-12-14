@@ -104,12 +104,13 @@ acceptable here, and what was checked:
   and sets up forwarding in their own email account; guests cannot. The
   account holder has confirmed they are 13 or older (COPPA).
 - **Minimum kept** (SOPIPA's spirit, and CalOPPA's "what is collected"): the
-  email is read in memory by rules, not an AI model, and only up to five
+  email is read in memory, by an AI model on Groq (whose agreement does not
+  permit training, with zero data retention on) or by rules, and only up to five
   events per email are saved, with the sentence each came from, the sender's
   name and address and the subject. They are deleted two days after they end.
   `claims_check.py` ties these sentences to the code and the table's columns.
 - **Disclosed**: the policy has its own section, the data table a row, and
-  Cloudflare is listed among the companies that handle data. Because who
+  Cloudflare and Groq are listed among the companies that handle data. Because who
   receives data changed, `POLICY_CHANGE` moved to December 14 and signed-in
   students are told in the app.
 - **Deletion**: Turn off deletes the address and everything found through it;

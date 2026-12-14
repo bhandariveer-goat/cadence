@@ -7,12 +7,16 @@ forward email to it. Each email then goes:
 ```
 their email account ──forward──▶ Cloudflare Email Routing (cadencestudy.com)
         ──▶ cloudflare/email-worker.js ──POST──▶ /api/inbound-mail (netlify/functions/inbound-mail.mjs)
-        ──▶ src/lib/forwarded.js: read in memory, events found by rules
+        ──▶ src/lib/forwarded.js: read in memory, events found by an AI model on Groq (rules if it cannot), each checked against the email
         ──▶ Supabase deliver_forwarded_mail: only the events are saved
         ──▶ the app fetches them (src/panel/forwarding.js) and draws them as From email
 ```
 
-The email itself is never saved, logged or sent to an AI model. The privacy
+The email itself is never saved or logged by Cadence. The AI model needs
+`GROQ_API_KEY` and `GROQ_RETENTION=zero` in Netlify, with Zero Data Retention
+on in Groq's console; without both, only the rules read the email. On Groq's
+free plan the per-minute limit is small, so a burst of emails is partly read
+by the rules. The privacy
 policy section is "Email you forward to Cadence"; `scripts/claims_check.py`
 checks the code against it (forwarding-read-not-kept, forwarding-kept-and-deleted,
 forwarding-accounts-only).

@@ -8,12 +8,29 @@
 // portable()). They are drawn like the events the extension finds in Gmail.
 
 import { app, persist, render, DEMO } from './core.js';
+import { merge } from '../lib/mailEvents.js';
 
 const EVERY = 10 * 60 * 1000;     // look for new events this often while a page is shown
 export const DOMAIN = 'cadencestudy.com';
 
 /** Forwarding needs an account with an email (not a guest, not the demo). */
 export const forwardingPossible = () => !DEMO && app.S?.account?.mode === 'cloud' && !!app.cloud?.signedIn && !app.cloud.user()?.anonymous;
+
+/**
+ * The events to show, from every row in the account: a later email that says an
+ * event moved takes the older one's place, one that cancels it takes it off,
+ * and a repeat is shown once (lib/mailEvents.js merge, the rules the extension
+ * uses for Gmail). `gone` is what that left out and was not hidden yet: hidden
+ * in the account too, so it does not come back when the newer email's event is
+ * cleared away.
+ */
+export function settle(rows) {
+  const all = rows.map((r) => r?.event).filter((e) => e && typeof e.id === 'string' && e.mail);
+  const kept = merge([], all).events;
+  const hidden = new Set(rows.filter((r) => r.hidden).map((r) => r.event?.id));
+  const shown = new Set(kept.map((e) => e.id));
+  return { events: kept.filter((e) => !hidden.has(e.id)), gone: all.map((e) => e.id).filter((id) => !shown.has(id) && !hidden.has(id)) };
+}
 
 const blank = () => ({ enabled: false, events: [], assignments: [], address: '', confirmCode: null, confirmAt: null, lastMailAt: null, lastSync: null, lastTry: null, error: null });
 
@@ -43,8 +60,11 @@ export async function loadForwarding() {
   let events = forwarded().events;
   let error = null;
   try {
-    const list = await app.cloud.rest('forwarded_events?select=event&hidden=eq.false&order=arrived_at.desc&limit=300');
-    events = (Array.isArray(list) ? list : []).map((r) => r.event).filter((e) => e && typeof e.id === 'string');
+    // Hidden ones are read too: an event the student deleted must still replace the one it moved.
+    const list = await app.cloud.rest('forwarded_events?select=event,hidden&order=arrived_at.desc&limit=300');
+    const settled = settle(Array.isArray(list) ? list : []);
+    events = settled.events;
+    for (const id of settled.gone) app.cloud.rest('rpc/hide_forwarded_event', { method: 'POST', body: { p_id: id, p_hidden: true } }).catch(() => {});
   } catch (e) { error = e.offline ? null : 'Could not load the events from your forwarded email.'; }
   const fresh = row.confirm_at && Date.now() - +new Date(row.confirm_at) < 2 * 86400000;
   await save((f) => {

@@ -1019,20 +1019,26 @@ def proof_forwarding_events_only(root):
         return 'the inbound mail function now logs or stores something'
     if sorted(set(re.findall(r"rpc\(fetchFn, base, key, '(\w+)'", h))) != ['deliver_forwarded_mail', 'forwarding_inbox']:
         return 'the inbound mail function now calls something besides its two database functions'
-    if len(re.findall(r'fetchFn\(', h)) != 1 or '`${base}/rest/v1/rpc/${name}`' not in h:
-        return 'the inbound mail function now sends requests somewhere besides the database'
+    if re.findall(r'fetchFn\(([^,]+),', h) != ['`${base}/rest/v1/rpc/${name}`', 'GROQ_URL']:
+        return 'the inbound mail function now sends requests somewhere besides the database and Groq'
     if "{ p_key: secret, p_token: token, p_events: events, p_confirm: code }" not in h:
         return 'the inbound mail function now saves more than the events and the confirmation code'
     keep = re.search(r'const keep = \(e\) => \(\{(.*?)\n\}\);', f, re.S)
     if not keep or re.search(r'\btext\b|\bbody\b|\bheaders\b', keep.group(1)):
         return 'what is kept of a forwarded event now includes the email itself'
+    if "validate(raw, message, now, { index: kept.length, engine: 'nano', order: 'md' })" not in f:
+        return "what the model says about a forwarded email is no longer checked against the email"
     if "findEvents([message], { now, engine: 'rules', order: 'md' })" not in f:
-        return 'forwarded email is no longer read by the rules alone'
+        return 'forwarded email is no longer read by the rules when there is no model'
+    if "!env.GROQ_API_KEY || env.GROQ_RETENTION !== 'zero'" not in h:
+        return 'forwarded email can now go to Groq without zero data retention'
+    if 'GROQ_PRODUCTION_MODELS.includes(wanted) ? wanted : GROQ_MODEL' not in h:
+        return 'forwarded email can now go to a Groq model its data terms do not cover'
     table = re.search(r'create table if not exists forwarded_events \((.*?)\n\);', schema, re.S)
     cols = re.findall(r'^\s+(\w+) ', table.group(1), re.M) if table else []
     if [c for c in cols if c != 'primary'] != ['user_id', 'id', 'event', 'ends_at', 'hidden', 'arrived_at']:
         return f'forwarded_events now has the columns {cols}'
-proof_forwarding_events_only.shows = f'{FWD}, {FWD_FN}, supabase/schema.sql: a forwarded email is read by the rules in memory; only its events (and a confirmation code) go to the database, which has no place for the email'
+proof_forwarding_events_only.shows = f'{FWD}, {FWD_FN}, supabase/schema.sql: a forwarded email is read in memory, by Groq only with zero data retention, else by rules; every event is checked against it; only events (and a confirmation code) go to the database, which has no place for the email'
 
 
 def proof_forwarding_off_deletes(root):
@@ -1079,7 +1085,7 @@ INVARIANTS = [
     ('assistant-email-fields', 'If the assistant reads email again, it gets no address or Gmail ids', [proof_email_fields]),
     ('assistant-email-providers', 'If the assistant reads email again, only a model that does not train on it gets it', [proof_gmail_no_training_model]),
     ('mail-stays-on-device', 'Events found in Gmail stay on this device and out of the account', [proof_mail_stays_on_device]),
-    ('forwarding-events-only', 'Forwarded email is read by rules in memory, and only its events are saved', [proof_forwarding_events_only]),
+    ('forwarding-events-only', 'Forwarded email is read in memory, and only its checked events are saved', [proof_forwarding_events_only]),
     ('forwarding-off-deletes', 'Turning forwarding off, or deleting the account, deletes the address and its events', [proof_forwarding_off_deletes]),
     ('forwarding-accounts-only', 'Only an account with an email can forward, and only the mail service can deliver', [proof_forwarding_accounts_only]),
     ('mail-no-network', 'Email events are found without any network request, and nothing about them is logged', [proof_mail_no_network]),
@@ -1302,10 +1308,11 @@ CLAIMS = [
      [(PRIVACY, 'it can show these events by asking the chrome extension directly, inside your browser, not through cadence\'s server')],
      [proof_bridge_only_own_site]),
 
-    ('forwarding-read-not-kept', 'Forwarded email is read once in memory by rules, not an AI model, and only its events are saved',
-     [(PRIVACY, "the server reads it once, in memory, the same way the extension reads gmail"),
-      (PRIVACY, 'no ai model reads it, and it is not sent to any ai company'),
-      (PRIVACY, 'then the email is dropped: its text is not saved, logged or sent anywhere else, and no one at cadence reads it')],
+    ('forwarding-read-not-kept', 'Forwarded email is read by a Groq model that may not train on or keep it (or by rules), and only its events are saved',
+     [(PRIVACY, "sends that text, the sender's name and the subject to an ai model run by groq"),
+      (PRIVACY, "the sender's email address is not sent to groq"),
+      (PRIVACY, "cadence keeps groq's zero data retention setting on, so groq does not store it"),
+      (PRIVACY, 'then the email is dropped: its text is not saved or logged by cadence, and no one at cadence reads it')],
      [proof_forwarding_events_only, proof_mail_quotes_checked]),
 
     ('forwarding-kept-and-deleted', 'Forwarded events are kept until two days after they end, codes for two days, and Turn off deletes everything',

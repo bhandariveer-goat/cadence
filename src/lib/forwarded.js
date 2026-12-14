@@ -2,19 +2,20 @@
 //
 // The mail service (Cloudflare, cloudflare/email-worker.js) hands each email
 // to netlify/functions/inbound-mail.mjs as it arrived, as raw MIME. This file
-// turns that into what Cadence keeps, which is never the email itself:
+// turns that into what Cadence keeps, which is never the email itself (the
+// events are found by an AI model the server asks, inbound-mail.mjs, or by
+// rules when it cannot):
 //   - its readable text, read the way the extension reads Gmail
 //     (sources/gmail.js messageText: attachments never opened, at most 3,000
 //     characters), and
-//   - the events in it, found by the same rules and checks the extension
-//     uses (mailEvents.js findEvents, engine 'rules': no AI model), each with
-//     the sentence it came from;
+//   - the events in it, each with the sentence it came from, after the same
+//     checks the extension makes (mailEvents.js);
 //   - or, for the email an email provider sends to confirm a forwarding
 //     address, only its confirmation code.
 // The text is used for that and dropped. Nothing here makes a network request.
 
 import { messageText, decodeHeader, splitFrom, looksLikeSteering } from './sources/gmail.js';
-import { findEvents, MAIL_LIMITS } from './mailEvents.js';
+import { findEvents, validate, MAIL_LIMITS } from './mailEvents.js';
 
 export const FORWARD_LIMITS = {
   rawBytes: 512 * 1024,   // a bigger email is refused before it is read
@@ -200,7 +201,7 @@ const keep = (e) => ({
   source: 'mail', calendarName: 'From email', url: null,
   mail: {
     kind: e.mail.kind, quote: e.mail.quote, from: e.mail.from || '', fromKey: e.mail.fromKey || '',
-    subject: e.mail.subject || '', received: e.mail.received, engine: 'rules',
+    subject: e.mail.subject || '', received: e.mail.received, engine: e.mail.engine,
     date: e.mail.date, startTime: e.mail.startTime || '', endTime: e.mail.endTime || '',
     messageId: e.mail.messageId, forwarded: true
   }
@@ -209,10 +210,31 @@ const keep = (e) => ({
 /**
  * The events in one forwarded email, worked out in the student's time zone.
  * An email written like instructions to an AI is skipped, as in the extension.
+ *
+ * `find`, when the server has an AI model, asks it for the events. Nothing it
+ * says is taken on trust: each goes through the same checks as the rules'
+ * (validate(): the quoted words are in the email, the date agrees with them).
+ * The rules are used when there is no model, when it cannot be reached, and
+ * when none of what it answered passes the checks.
  */
-export async function eventsIn(email, id, { tz = 'America/Los_Angeles', now = new Date() } = {}) {
+export async function eventsIn(email, id, { tz = 'America/Los_Angeles', now = new Date(), find = null } = {}) {
   if (looksLikeSteering(email.text)) return [];
   const message = { id, fromName: email.fromName, fromKey: email.fromKey, subject: email.subject, receivedMs: +now, text: email.text, partial: email.partial };
-  const { events } = await inTimeZone(tz, () => findEvents([message], { now, engine: 'rules', order: 'md' }));
-  return events.slice(0, MAIL_LIMITS.perMessage).map(keep);
+  return inTimeZone(tz, async () => {
+    if (find) {
+      try {
+        const raws = await find(message, { now });
+        const kept = [];
+        for (const raw of raws) {
+          if (kept.length >= MAIL_LIMITS.perMessage) break;
+          // 'nano' is how the checks and the merging name an event a model found.
+          const event = validate(raw, message, now, { index: kept.length, engine: 'nano', order: 'md' });
+          if (event) kept.push(event);
+        }
+        if (kept.length || !raws.length) return kept.map(keep);
+      } catch { /* the model could not be had: the rules below */ }
+    }
+    const { events } = await findEvents([message], { now, engine: 'rules', order: 'md' });
+    return events.slice(0, MAIL_LIMITS.perMessage).map(keep);
+  });
 }

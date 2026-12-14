@@ -130,7 +130,7 @@ function forwardCard(f) {
     return `<div class="card">${head('<span class="muted small">Not connected</span>')}
       ${f.error ? `<div class="card warm small mt3">${esc(f.error)}</div>` : ''}
       <div class="row mt3"><button class="btn small primary" data-act="forward-on">Get my Cadence address</button></div>
-      <p class="hint mt3">Cadence reads each forwarded email on its server to find events, keeps only the events and the sentence each came from, and does not keep the email. Forward only what you need, such as email from your coach or club.</p></div>`;
+      <p class="hint mt3">An AI model (run by Groq, which may not train on it or keep it) reads each forwarded email to find events. Cadence keeps only the events and the sentence each came from, not the email. Forward only what you need, such as email from your coach or club.</p></div>`;
   }
   const n = (f.events || []).length;
   const status = f.error ? `<span class="pill amber">${svg(I.flag, 12)} Needs attention</span>`

@@ -14,5 +14,5 @@
 
 export const POLICY_CHANGE = {
   date: '2026-12-14',
-  what: 'You can now forward email to your own Cadence address. If you turn it on, Cloudflare receives that email for Cadence, Cadence\'s server reads it to find events (no AI model reads it), and only the events are saved in your account. The email itself is not saved.'
+  what: 'You can now forward email to your own Cadence address. If you turn it on, Cloudflare receives that email for Cadence, an AI model run by Groq reads it to find events (Groq may not train on it and does not store it), and only the events are saved in your account. The email itself is not saved.'
 };

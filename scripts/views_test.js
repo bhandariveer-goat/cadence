@@ -187,7 +187,7 @@ function fakeCloud({ anonymous = false, inbox = null, events = [] } = {}) {
       if (path.startsWith('rpc/stop_mail_forwarding')) { inbox = null; events = []; return null; }
       if (path.startsWith('rpc/hide_forwarded_event')) { const had = events.some((e) => e.id === opts.body.p_id); events = events.filter((e) => e.id !== opts.body.p_id); return had; }
       if (path.startsWith('mail_inboxes')) return inbox ? [inbox] : [];
-      if (path.startsWith('forwarded_events')) return events.map((event) => ({ event }));
+      if (path.startsWith('forwarded_events')) return events.map((event) => ({ event, hidden: false }));
       throw new Error(`unexpected ${path}`);
     }
   };
@@ -245,6 +245,21 @@ await test('forwarding: Delete hides an event in the account, Undo brings it bac
   eq([Fwd.forwarded().enabled, Fwd.forwarded().events.length, Fwd.forwarded().address], [false, 0, '']);
   ok(Calendars.viewCalendars().includes('data-act="forward-on"'), 'it can be turned on again');
   app.cloud = null;
+});
+await test('forwarding: a later "moved" email replaces the practice, "cancelled" takes it off, and a deleted one stays replaced', () => {
+  const row = (n, date, time, quote, received, extra = {}, hidden = false) => {
+    const e = fwdEvent('Practice: Swim practice');
+    return { hidden, event: { ...e, id: `mail_fw${String(n).repeat(24)}_0`, start: `${date}T${time}:00`, end: `${date}T${time}:00`, ...extra,
+      mail: { ...e.mail, engine: 'rules', messageId: `fw${n}`, received, date, startTime: time, endTime: '', quote, kind: extra.kind || 'practice' } } };
+  };
+  const first = row(1, '2026-12-17', '16:00', 'Swim practice is Thursday at 4 pm.', '2026-12-14T18:00:00Z');
+  const moved = row(2, '2026-12-18', '17:00', 'Swim practice moved from Thursday to Friday at 5 pm.', '2026-12-15T18:00:00Z');
+  eq(Fwd.settle([moved, first]).events.map((e) => e.mail.date), ['2026-12-18'], 'only the new time');
+  eq(Fwd.settle([moved, first]).gone, [first.event.id], 'the old one is hidden in the account');
+  eq(Fwd.settle([{ ...moved, hidden: true }, first]).events, [], 'deleting the new one does not bring the old one back');
+  const off = row(3, '2026-12-17', '00:00', 'Swim practice on Thursday is cancelled.', '2026-12-15T19:00:00Z', { kind: 'cancelled' });
+  off.event.mail.startTime = '';
+  eq(Fwd.settle([off, first]).events, [], 'cancelled: it comes off');
 });
 const TodayView = await import('/src/panel/views/today.js');
 await test('forwarding counts as email once mail has come, and Today\'s email button leads to it', () => {

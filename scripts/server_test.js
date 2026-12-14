@@ -808,6 +808,51 @@ await test('an email read both in Gmail and forwarded is drawn once; forwarded e
   eq(sourceEvents(st).map((x) => [x.id, x.source]), [[ev.id, 'mail']]);
 });
 
+// Forwarded email with an AI model (Groq), stubbed.
+const GROQ = 'https://api.groq.com/openai/v1/chat/completions';
+const MESSY = CRLF(['From: "Coach Lee" <lee@school.org>', 'Subject: Practice this week', 'Message-ID: <messy1@school.org>', 'Content-Type: text/plain; charset=utf-8', '',
+  "Hey all, we'll do 5 instead of 4 this Thursday, same gym.", '']);
+const modelDb = (answer, status = 200) => (call) => mailDb()(call)
+  || (call.url === GROQ ? new Response(status === 200 ? JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }) : '{}', { status }) : null);
+const runModel = (raw, env) => inbound.handle(mailReq(raw), { fetchFn: window.fetch, env: { ...ENV, GROQ_API_KEY: 'gsk_test', GROQ_RETENTION: 'zero', ...env }, now: () => NOW });
+const saved = () => JSON.parse(deliverCall().body).p_events;
+const MODEL_SAYS = { events: [{ title: 'Practice', date: '2026-12-17', start: '17:00', end: '', kind: 'practice', quote: "we'll do 5 instead of 4 this Thursday" }] };
+
+await test('a messy email is read by the model on Groq, and what it says is checked against the email', async () => {
+  calls.length = 0;
+  route = modelDb(MODEL_SAYS);
+  eq((await runModel(MESSY)).status, 200);
+  eq(saved().map((e) => [e.title, e.mail.date, e.mail.startTime, e.mail.engine]), [['Practice', '2026-12-17', '17:00', 'nano']]);
+  const sent = calls.find((c) => c.url === GROQ);
+  ok(sent.body.includes('5 instead of 4') && !sent.body.includes('lee@school.org'), 'the words and the sender name go, not the address');
+});
+await test('the model cannot make an event up: words that are not in the email are refused', async () => {
+  calls.length = 0;
+  route = modelDb({ events: [{ title: 'Party', date: '2026-12-18', start: '20:00', end: '', kind: 'other', quote: 'Party at my house Friday at 8 pm.' }] });
+  await runModel(MESSY);
+  ok(!saved().some((e) => e.title === 'Party'), 'refused');
+});
+await test('Groq down, over its limit or answering nonsense: the rules read the email', async () => {
+  for (const answer of [[{}, 429], ['not an object', 200], [{ events: 'no' }, 200]]) {
+    calls.length = 0;
+    route = modelDb(...answer);
+    eq((await runModel(COACH)).status, 200);
+    eq(saved().map((e) => e.mail.engine), ['rules']);
+  }
+});
+await test('nothing goes to Groq without a key and zero data retention, and only to a production model', async () => {
+  for (const env of [{ GROQ_RETENTION: '' }, { GROQ_API_KEY: '' }]) {
+    calls.length = 0;
+    route = modelDb(MODEL_SAYS);
+    await runModel(COACH, env);
+    ok(!calls.some((c) => c.url === GROQ), 'not asked');
+  }
+  calls.length = 0;
+  route = modelDb(MODEL_SAYS);
+  await runModel(MESSY, { GROQ_MODEL: 'some/preview-model' });
+  eq(JSON.parse(calls.find((c) => c.url === GROQ).body).model, 'openai/gpt-oss-120b');
+});
+
 // ------------------------------------------------------------ done
 window.setTimeout = realSetTimeout;
 const failed = results.filter((r) => !r.ok);
