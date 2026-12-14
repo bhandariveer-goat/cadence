@@ -82,8 +82,8 @@ function connectCrew(teacher) {
         <div class="row"><span class="kind-ic sm">${svg(ic, 16)}</span>
           <div class="grow small"><b>${t}</b><div class="text-2">${m}</div></div></div>`).join('')}
     </div>
-    <button class="btn primary block" data-act="crew-account">Add an email to your account</button>
-    <p class="hint">Partners and clubs need an email sign-in, so your progress can reach the people you choose.</p>
+    <button class="btn primary block" data-act="crew-account">Create an Account</button>
+    <p class="hint">Partners and clubs need an account, so your progress can reach the people you choose. Your week comes with you.</p>
   </div>`;
 }
 
@@ -401,12 +401,12 @@ export async function offerPendingInvite() {
   app.inviteAsked = `${inv.code}|${mode}`;
   const what = inv.kind === 'club' ? 'join a club' : 'be accountability partners';
   if (!app.sync?.available) {
-    if (mode !== 'local') return;
+    if (mode !== 'local' && mode !== 'guest') return;
     const res = await sheet(`<h2>You have an invite</h2>
-      <p class="lead">Someone invited you to ${what} on Cadence. Partners and clubs need an email account, so the check-ins you share can reach them. Your plan stays as it is.</p>
-      <div class="actions"><button class="btn ghost" value="cancel">Not now</button><button class="btn primary" name="op" value="email">Add an email</button></div>`);
+      <p class="lead">Someone invited you to ${what} on Cadence. Partners and clubs need an account, so the check-ins you share can reach them. Your week comes with you.</p>
+      <div class="actions"><button class="btn ghost" value="cancel">Not now</button><button class="btn primary" name="op" value="email">Create an Account</button></div>`);
     if (res?.get('op') !== 'email') return clearPendingInvite();
-    app.signin = { step: 'start', name: app.S.account?.name || '', email: '', upgrading: true };
+    app.signin = { step: 'create', name: app.S.account?.name || '', email: '', upgrading: true };
     return render();
   }
   const res = await sheet(`<h2>${inv.kind === 'club' ? 'Join this club?' : 'Add an accountability partner?'}</h2>
@@ -551,5 +551,5 @@ export const actions = {
     await persist((st) => { st.commitments.push(c); });
     toast(`${c.title} is on your plan`);
   },
-  'crew-account': () => push('account')
+  'crew-account': () => { if (app.S.account?.mode === 'cloud') return push('account'); app.signin = { step: 'create', upgrading: true }; render(); }
 };

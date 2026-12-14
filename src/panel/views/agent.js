@@ -19,14 +19,13 @@
 // "/secret" opens outline mode: pick an assignment and get an outline of how
 // to do it yourself, never the work itself (lib/outline.js).
 
-import { app, restore, persist, go, push, DEMO, rankedTasks } from '../core.js';
+import { app, restore, persist, go, push, DEMO, rankedTasks, siteToken } from '../core.js';
 import { respond } from '../../lib/agent.js';
 import { converse, directTransport, proxyTransport } from '../../lib/agentllm.js';
 import { usesEmail } from '../../lib/agentspec.js';
 import { diffPlans, KIND_LABEL, dayWord } from '../../lib/agentops.js';
 import { aiAvailable } from '../../lib/ai.js';
 import { CONFIG, cloudConfigured } from '../../config.js';
-import { anonymousToken } from '../../lib/cloud.js';
 import { svg, I, esc, toast, $, ago, plural, sheet } from '../ui.js';
 import { loadChats, saveChats, newChatId, titleFor, MAX_CHATS } from '../../lib/chats.js';
 import { offlineOutline, assignmentPayload, requestOutline } from '../../lib/outline.js';
@@ -94,16 +93,11 @@ function transport() {
   const endpoint = siteEndpoint();
   if (!endpoint) return null;
   // `token` is kept too, for outline mode, which asks the same server differently.
-  if (S.account?.mode === 'cloud' && app.cloud?.signedIn) {
-    const token = () => app.cloud.token();
-    return Object.assign(proxyTransport(endpoint, token), { kind: 'site', token });
-  }
-  // With only a name: a hidden anonymous account lets the server count requests.
-  if (cloudConfigured()) {
-    const token = anonymous();
-    return Object.assign(proxyTransport(endpoint, token), { kind: 'site', token });
-  }
-  return null;
+  // The account's token, a guest's, or (with only a name) a hidden anonymous
+  // account's, so the server can count requests (core.js siteToken).
+  if (!cloudConfigured()) return null;
+  const token = () => siteToken();
+  return Object.assign(proxyTransport(endpoint, token), { kind: 'site', token });
 }
 
 /** Cadence's own assistant endpoint, for the website and the extension alike. */
@@ -184,10 +178,6 @@ async function policyNotice() {
 // reply when the AI could not answer it.
 const READ_EMAIL = /\b(check|read|search|scan|look\s+(at|through)|any(thing)?|new|did|has|have|got)\b[^.?!]*\b(e-?mails?|inbox|gmail)\b|\bwhat('s|\s+is)\s+in\s+my\s+(inbox|gmail|e-?mail)\b/i;
 
-let anonymousTokens = null;
-// The token for a student without an email account, made once per page and
-// shared by every message.
-const anonymous = () => (anonymousTokens ||= anonymousToken({ url: CONFIG.supabaseUrl, key: CONFIG.supabaseKey }));
 
 // ------------------------------------------------------------------ view
 

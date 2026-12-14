@@ -31,7 +31,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 CHROME = os.environ.get('CHROME', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
-TESTS = ['reader_test.html', 'logic_test.html', 'planner_test.html', 'assistant_test.html', 'mail_events_test.html', 'mail_core_test.html', 'sync_test.html', 'canvas_sync_test.html', 'bridge_test.html', 'mail_bridge_test.html',
+TESTS = ['reader_test.html', 'logic_test.html', 'planner_test.html', 'assistant_test.html', 'mail_events_test.html', 'mail_core_test.html', 'sync_test.html', 'accounts_test.html', 'canvas_sync_test.html', 'bridge_test.html', 'mail_bridge_test.html',
          'metrics_test.html', 'server_test.html', 'worker_test.html', 'content_test.html', 'e2e_test.html', 'flows_test.html']
 SKIP = {'src/config.js'}
 

@@ -8,7 +8,7 @@ import { cloudConfigured } from '../../config.js';
 import { weekProgress, pendingCheckins, showUpStreak, sessionMinutes, weekStart, weeklyReview, activeDates } from '../../lib/habits.js';
 import { dateKey, fmtTime, fmtMinutes, fmtDay, addDays, fmtClock } from '../../lib/util.js';
 import { ringsDeck, timeline, ART, commitmentIcon } from './parts.js';
-import { svg, I, esc, greeting, avatar, ago, colorFor, mmss, plural, KIND_ICON, dueLabel, isWide, activityColor } from '../ui.js';
+import { svg, I, esc, greeting, avatar, ago, colorFor, mmss, plural, KIND_ICON, dueLabel, isWide, isDesktop, activityColor } from '../ui.js';
 import { dayWord } from '../../lib/agentops.js';
 import { atRisk } from '../../lib/scheduler.js';
 import { composeGuide } from './guide.js';
@@ -40,7 +40,7 @@ export function viewToday() {
     </section>
 
     ${nudge ? nudgeBanner(nudge) : ''}
-    ${nextStepCard()}
+    ${sundayCard() || nextStepCard()}
     ${cur ? nowCard(cur) : restCard()}
     ${pending.length ? pendingCard(pending[0]) : ''}
     ${tiredLine()}
@@ -76,6 +76,30 @@ function summaryLine() {
   }
   if (streak.days >= 2 && !streak.todayDone) bits.push(`Check in once to make it ${streak.days + 1} days in a row.`);
   return bits.join(' ');
+}
+
+/**
+ * On Sundays, the week ahead: how much is due in the next seven days and how
+ * much time is planned for it, with a way to look it over. Looking at it, or
+ * "Not today", puts it away until next Sunday.
+ */
+function sundayCard() {
+  const now = new Date();
+  if (DEMO || now.getDay() !== 0) return '';
+  const S = app.S;
+  if (S.prompts?.sunday && dateKey(new Date(S.prompts.sunday)) === dateKey(now)) return '';
+  const from = +addDays(weekStart(now), 7), to = +addDays(weekStart(now), 14);
+  const within = (at) => { const t = +new Date(at); return t >= from && t < to; };
+  const due = Object.values(S.tasks || {}).filter((t) => plannable(t) && t.due && within(t.due)).length;
+  const mins = (S.plan?.sessions || []).filter((s) => !s.done && within(s.start)).reduce((a, s) => a + s.minutes, 0);
+  if (!due && !mins) return '';
+  const said = `${due ? `${plural(due, 'assignment')} due` : 'Nothing due yet'}${mins ? `, and ${fmtMinutes(mins)} planned` : ''}.`;
+  return `<div class="card">
+    <div class="card-title">Look over next week</div>
+    <div class="card-sub">${said} Move anything that will not work before Monday starts.</div>
+    <div class="row gap2 mt3"><button class="btn primary small" data-act="sunday-week">See next week</button>
+      <button class="btn ghost small" data-act="prompt-dismiss" data-key="sunday">Not today</button></div>
+  </div>`;
 }
 
 /**
@@ -322,6 +346,14 @@ export const actions = {
     app.sync?.seenNudge?.(el.dataset.id);
     const { render } = await import('../core.js');
     render();
+  },
+  // Opens next week on the calendar (its Monday, where the calendar shows one day at a time).
+  'sunday-week': async () => {
+    await persist((st) => { (st.prompts ||= {}).sunday = Date.now(); }, { recalc: false });
+    app.calMode = isDesktop() ? 'week' : 'day';
+    app.weekOffset = 1;
+    app.planDay = dateKey(addDays(weekStart(new Date()), 7));
+    go('calendar');
   },
   'prompt-dismiss': (el) => persist((st) => { (st.prompts ||= {})[el.dataset.key] = Date.now(); }, { recalc: false }),
   'skip-fixed': (el) => persist((st) => { (st.skipped ||= {})[`${el.dataset.id}|${dateKey(new Date())}`] = true; }, { recalc: false })

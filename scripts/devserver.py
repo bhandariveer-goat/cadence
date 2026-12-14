@@ -46,7 +46,9 @@ SITE_HEADERS = _site_headers()
 PORT = next((int(a) for a in sys.argv[1:] if a.isdigit()), 8123)
 
 USERS = {}      # email -> user id
-TOKENS = {}     # access token -> {id, email}
+TOKENS = {}     # access token -> {id, email, anonymous}
+GUESTS = {}     # guest user id -> the email it asked to add, until the code is typed
+REGISTERED = set()  # user ids that confirmed 13 or older (registrations)
 PASSWORDS = {}  # email -> the test password set on that mock account
 PROVED = set()  # mock accounts that have typed the code for a password change
 ROWS = {}       # user id -> {data, updated_at}
@@ -65,7 +67,7 @@ LABEL = re.compile(r'^[a-z0-9_-]{0,40}$')
 USAGE_ID = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')
 USAGE_WORDS = ('active', 'onboarded', 'has_work', 'checked_in', 'connected')
 USAGE_KINDS = ('screen', 'click', 'dead_click', 'rage_click', 'step', 'error', 'timing', 'session', 'milestone')
-USAGE_STEPS = ('signin:shown', 'signin:started', 'signin:submitted', 'signin:done')
+USAGE_STEPS = ('signin:shown', 'signin:started', 'signin:submitted', 'signin:done', 'auth:seen', 'auth:create', 'auth:typed', 'auth:sent', 'auth:made', 'auth:guest', 'auth:guest-made', 'auth:signin', 'auth:signed-in')
 USAGE_NAME = re.compile(r'^[a-z0-9][a-z0-9_.:-]{0,79}$')
 
 
@@ -166,13 +168,21 @@ class Handler(SimpleHTTPRequestHandler):
         auth = self.headers.get('Authorization', '')
         return TOKENS.get(auth.replace('Bearer ', '', 1))
 
-    # A new mock sign-in for an email, in the shape Supabase answers with.
-    def _session(self, email):
-        uid = USERS.setdefault(email, str(uuid.uuid4()))
+    # A new mock sign-in for an email (or, with uid and no email, for a guest),
+    # in the shape Supabase answers with.
+    def _session(self, email, uid=None):
+        anonymous = not email
+        uid = uid or (str(uuid.uuid4()) if anonymous else USERS.setdefault(email, str(uuid.uuid4())))
         token = 'tok_' + uuid.uuid4().hex
-        TOKENS[token] = {'id': uid, 'email': email}
+        TOKENS[token] = {'id': uid, 'email': email or '', 'anonymous': anonymous}
         return {'access_token': token, 'refresh_token': 'ref_' + token, 'expires_in': 3600,
-                'user': {'id': uid, 'email': email}}
+                'user': self._user_shape(TOKENS[token])}
+
+    @staticmethod
+    def _user_shape(who):
+        anonymous = who.get('anonymous', False)
+        return {'id': who['id'], 'email': who.get('email', ''), 'is_anonymous': anonymous,
+                'app_metadata': {'provider': 'anonymous' if anonymous else 'email', 'providers': [] if anonymous else ['email']}}
 
     # ------------------------------------------------------------- routes
     # The CORS preflight the browser sends before a cross-origin call.
@@ -302,10 +312,19 @@ class Handler(SimpleHTTPRequestHandler):
             token = str(body.get('token', ''))
             if not token.isdigit() or not 6 <= len(token) <= 10 or token.startswith('000'):
                 return self._json(403, {'code': 403, 'error_code': 'otp_expired', 'msg': 'Token has expired or is invalid'})
+            if body.get('type') == 'email_change':
+                # A guest's email, now proven: the same id, no longer anonymous.
+                email = str(body.get('email', '')).lower()
+                uid = next((g for g, e in GUESTS.items() if e == email), None)
+                if not uid:
+                    return self._json(403, {'code': 403, 'error_code': 'otp_expired', 'msg': 'Token has expired or is invalid'})
+                del GUESTS[uid]
+                USERS[email] = uid
+                return self._json(200, self._session(email, uid))
             return self._json(200, self._session(body.get('email')))
         if path == '/auth/v1/signup' and not body.get('email'):
-            # A hidden anonymous account, as a name-only student gets.
-            return self._json(200, self._session(f'anon-{uuid.uuid4().hex[:8]}@mock'))
+            # A guest, or the hidden account of a name-only student: anonymous.
+            return self._json(200, self._session(''))
         if path == '/auth/v1/token' and 'grant_type=password' in query:
             email = str(body.get('email', '')).lower()
             if PASSWORDS.get(email) is None or PASSWORDS[email] != body.get('password'):
@@ -316,6 +335,16 @@ class Handler(SimpleHTTPRequestHandler):
             if not who:
                 return self._json(401, {'msg': 'invalid JWT'})
             return self._json(200, {})
+        if path == '/auth/v1/user' and self.command == 'PUT' and body.get('email'):
+            # A guest adding an email: a code goes to it; the guest keeps its id once it is typed.
+            who = self._user()
+            if not who:
+                return self._json(401, {'msg': 'invalid JWT'})
+            email = str(body['email']).lower()
+            if USERS.get(email) and USERS[email] != who['id']:
+                return self._json(422, {'code': 422, 'error_code': 'email_exists', 'msg': 'A user with this email address has already been registered'})
+            GUESTS[who['id']] = email
+            return self._json(200, self._user_shape(who))
         if path == '/auth/v1/user' and self.command == 'PUT':
             # A password set or changed. Mock accounts whose email starts with
             # "secure@" stand in for a project that wants a code first: the
@@ -342,7 +371,9 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json(200, self._session(who['email']))
         if path == '/auth/v1/user':
             who = self._user()
-            return self._json(200, who) if who else self._json(401, {'msg': 'invalid JWT'})
+            if who and who['id'] not in USERS.values() and not who.get('anonymous'):
+                return self._json(403, {'code': 403, 'error_code': 'user_not_found', 'msg': 'User from sub claim in JWT does not exist'})
+            return self._json(200, self._user_shape(who)) if who else self._json(401, {'msg': 'invalid JWT'})
 
         who = self._user()
         if not who:
@@ -368,8 +399,23 @@ class Handler(SimpleHTTPRequestHandler):
             ROWS[who['id']] = {'user_id': who['id'], 'data': body.get('data'), 'updated_at': stamp}
             return self._json(201, [{'updated_at': stamp}])
         if path == '/rest/v1/rpc/delete_my_account':
+            # As supabase/schema.sql: only with the word. (How recently the
+            # person signed in is checked by the real database, not here.)
+            if body.get('confirmation') != 'DELETE':
+                return self._json(400, {'code': 'P0001', 'message': 'Deleting an account now has to be confirmed by typing DELETE. Reload Cadence, or update the extension, and try again.'})
             ROWS.pop(who['id'], None)
             PROFILES.pop(who['id'], None)
+            REGISTERED.discard(who['id'])
+            for email in [e for e, i in USERS.items() if i == who['id']]:
+                del USERS[email]
+                PASSWORDS.pop(email, None)
+            return self._json(200, None)
+        if path == '/rest/v1/registrations':
+            return self._json(200, [{'confirmed_at': 'now'}] if who['id'] in REGISTERED and not who.get('anonymous') else [])
+        if path == '/rest/v1/rpc/complete_registration':
+            if who.get('anonymous'):
+                return self._json(400, {'code': 'P0001', 'message': 'Add an email or Google to this guest week first.'})
+            REGISTERED.add(who['id'])
             return self._json(200, None)
         if path == '/rest/v1/profiles':
             PROFILES[who['id']] = {**body, 'id': who['id']}
@@ -435,7 +481,7 @@ class Handler(SimpleHTTPRequestHandler):
         for n in (1, 7, 30):
             old = [i for i, d in first.items() if (today - datetime.strptime(d, '%Y-%m-%d').date()).days >= n]
             back = [i for i in old if iso(datetime.strptime(first[i], '%Y-%m-%d').date() + timedelta(days=n)) in active[i]]
-            retention.append({'after_days': n, 'installs': len(old), 'came_back': len(back)})
+            retention.append({'after_days': n, 'installs': len(old), 'came_back': len(back), 'too_new': len(first) - len(old)})
         errors = group([e for e in recent if e['k'] == 'error'], lambda e: e['n'])
         newbies = {i for i, t in starts.items() if time.time() - t < days * 86400}
         early = {e['id'] for e in UX if e['k'] == 'error' and e['at'] < starts[e['id']] + 300}
@@ -443,18 +489,24 @@ class Handler(SimpleHTTPRequestHandler):
             g = group([e for e in recent if e['k'] == kind], label)
             rows = [{'key': k, 'n': len(v), 'installs': len({e['id'] for e in v})} for k, v in g.items()]
             return sorted(rows, key=lambda r: (-r['n'] if desc else r['n'], str(r['key'])))[:limit]
+        done = [e['v'] for e in steps if e['n'] == 'setup:done' and e['v'] is not None]
+        starts_ = [e for e in recent if e['k'] == 'session' and e['n'] == 'start']
         return {
-            'days': days,
-            'overview': {'installs': len(active), 'active_today': sum(1 for ds in active.values() if iso(today) in ds),
-                         'active_7_days': sum(1 for ds in active.values() if any(within(d, 7) for d in ds)),
-                         'active_30_days': sum(1 for ds in active.values() if any(within(d, 30) for d in ds))},
-            'daily': [{'day': iso(today - timedelta(days=days - 1 - i)), 'active': sum(1 for ds in active.values() if iso(today - timedelta(days=days - 1 - i)) in ds)} for i in range(days)],
+            'days': days, 'today': iso(today), 'first_day': iso(today - timedelta(days=days - 1)), 'time_zone': 'America/Los_Angeles', 'pacific_from': '2026-12-13',
+            'accounts': {'registered': len(USERS), 'registered_in_range': len(USERS), 'registered_with_plan': len(ROWS), 'with_google': 0,
+                         'from_guest_in_range': 0, 'unfinished': 0, 'guests': len(GUESTS), 'guests_in_range': len(GUESTS), 'hidden': 0},
+            'installs': {'ever': len(active), 'today': sum(1 for ds in active.values() if iso(today) in ds),
+                         'days_7': sum(1 for ds in active.values() if any(within(d, 7) for d in ds)),
+                         'days_30': sum(1 for ds in active.values() if any(within(d, 30) for d in ds)),
+                         'in_range': sum(1 for ds in active.values() if any(within(d, days) for d in ds))},
+            'daily': [{'day': iso(today - timedelta(days=days - 1 - i)), 'active': sum(1 for ds in active.values() if iso(today - timedelta(days=days - 1 - i)) in ds),
+                       'visits': sum(1 for e in starts_ if datetime.fromtimestamp(e['at']).date() == today - timedelta(days=days - 1 - i))} for i in range(days)],
             'retention': retention,
-            'signup': sorted([{'name': k, 'times': v, 'step_order': USAGE_STEPS.index(k) + 1} for k, v in STEPS_SEEN.items()], key=lambda r: r['step_order']),
-            'setup': sorted([{'name': n, 'installs': distinct(steps, lambda e, n=n: e['n'] == n)} for n in {e['n'] for e in steps if e['n'].startswith('setup:')}], key=lambda r: (-r['installs'], r['name'])),
-            'setup_time': {'finished': len([e for e in steps if e['n'] == 'setup:done']),
-                           'median_seconds': median([e['v'] for e in steps if e['n'] == 'setup:done' and e['v'] is not None]),
-                           'slowest_tenth_seconds': median([e['v'] for e in steps if e['n'] == 'setup:done' and e['v'] is not None], 0.9)},
+            'signup': sorted([{'name': k, 'browsers': v, 'step_order': USAGE_STEPS.index(k)} for k, v in STEPS_SEEN.items() if k.startswith('auth:')], key=lambda r: r['step_order']),
+            'signup_before': sorted([{'name': k, 'times': v, 'step_order': USAGE_STEPS.index(k)} for k, v in STEPS_SEEN.items() if k.startswith('signin:')], key=lambda r: r['step_order']),
+            'setup': {'started': distinct(steps, lambda e: e['n'] == 'setup:start'), 'finished_here': distinct(steps, lambda e: e['n'] == 'setup:done'),
+                      'arrived': distinct(steps, lambda e: e['n'] == 'setup:arrived'), 'median_seconds': median(done), 'p90_seconds': median(done, 0.9)},
+            'setup_steps': sorted([{'name': n, 'installs': distinct(steps, lambda e, n=n: e['n'] == n)} for n in {e['n'] for e in steps if e['n'].startswith('setup:')}], key=lambda r: (-r['installs'], r['name'])),
             'tour': {'shown': distinct(steps, lambda e: e['n'] == 'tour:shown'), 'finished': distinct(steps, lambda e: e['n'] == 'tour:done'), 'skipped': distinct(steps, lambda e: e['n'] == 'tour:skip')},
             'tour_skips': sorted([{'stop': k + 1, 'times': len(v)} for k, v in group([e for e in steps if e['n'] == 'tour:skip' and e['v'] is not None], lambda e: e['v']).items()], key=lambda r: r['stop']),
             'screens': sorted([{'screen': k, 'total_minutes': round(sum(e['v'] or 0 for e in v) / 60000, 1), 'stays': len(v), 'median_stay_seconds': round((median([e['v'] for e in v if e['v'] is not None]) or 0) / 1000), 'installs': len({e['id'] for e in v})}
@@ -465,11 +517,12 @@ class Handler(SimpleHTTPRequestHandler):
             'rage_clicks': [{'screen': r['key'][0], 'control': r['key'][1], 'bursts': r['n'], 'installs': r['installs']} for r in top('rage_click', lambda e: (e['s'] or 'none', e['n']), 10)],
             'errors': sorted([{'error': k, 'times': len(v), 'in_first_5_minutes': sum(1 for e in v if e['at'] < starts[e['id']] + 300), 'installs': len({e['id'] for e in v})} for k, v in errors.items()], key=lambda r: (-r['times'], r['error']))[:10],
             'early_errors': {'new_installs': len(newbies), 'with_error': len(newbies & early)},
-            'speed': sorted([{'what': k, 'times': len(v), 'median_ms': median([e['v'] for e in v if e['v'] is not None]), 'slowest_tenth_ms': median([e['v'] for e in v if e['v'] is not None], 0.9)}
+            'speed': sorted([{'what': k, 'times': len(v), 'median_ms': median([e['v'] for e in v if e['v'] is not None]), 'p90_ms': median([e['v'] for e in v if e['v'] is not None], 0.9)}
                              for k, v in group([e for e in recent if e['k'] == 'timing'], lambda e: e['n']).items()], key=lambda r: (-r['times'], r['what']))[:15],
             'value': sorted([{'milestone': k, 'installs': len(v), 'median_minutes': round((median([e['v'] for e in v if e['v'] is not None]) or 0) / 60, 1)}
                              for k, v in group([e for e in recent if e['k'] == 'milestone'], lambda e: e['n']).items()], key=lambda r: (-r['installs'], r['milestone'])),
-            'visits': {'visits': len([e for e in recent if e['k'] == 'session' and e['n'] == 'end']), 'installs': distinct(recent, lambda e: e['k'] == 'session' and e['n'] == 'end'),
+            'visits': {'visits': len(starts_), 'today': sum(1 for e in starts_ if datetime.fromtimestamp(e['at']).date() == today), 'installs': len({e['id'] for e in starts_}),
+                       'known_length': len({(e['id'], e['session']) for e in recent if e['k'] == 'session' and e['n'] == 'end'}),
                        'median_minutes': round((median([e['v'] for e in recent if e['k'] == 'session' and e['n'] == 'end' and e['v'] is not None]) or 0) / 60000, 1) if any(e['k'] == 'session' and e['n'] == 'end' for e in recent) else None},
             'stops': [],
         }
@@ -584,7 +637,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self.end_headers()
         if isinstance(body.get('steps'), list):
             steps = body['steps']
-            if len(body) != 1 or not 1 <= len(steps) <= 4 or any(x not in USAGE_STEPS for x in steps):
+            if len(body) != 1 or not 1 <= len(steps) <= 10 or any(x not in USAGE_STEPS for x in steps):
                 return no()
             for x in steps:
                 STEPS_SEEN[x] = STEPS_SEEN.get(x, 0) + 1

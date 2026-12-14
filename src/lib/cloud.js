@@ -48,7 +48,17 @@ const AUTH_ERRORS = {
   weak_password: 'That password is too easy to guess. Make it longer, or mix in numbers and symbols.',
   same_password: 'That is already your password. Choose a different one.',
   reauthentication_not_valid: 'That code is wrong or has run out. Check it, or send a new one.',
-  reauthentication_needed: 'To change your password, Cadence has to email you a code first.'
+  reauthentication_needed: 'To change your password, Cadence has to email you a code first.',
+  // Signing in a second way, or with Google (docs/GOOGLE_SIGN_IN.md).
+  email_exists: 'There is already a Cadence account with that email.',
+  identity_already_exists: 'That Google account already belongs to another Cadence account. Sign in with it instead.',
+  manual_linking_disabled: 'Google cannot be added here yet. Use an email instead.',
+  provider_disabled: 'Google sign-in is not switched on for this copy of Cadence.',
+  flow_state_not_found: 'That sign-in took too long or was already used. Try again.',
+  flow_state_expired: 'That sign-in took too long or was already used. Try again.',
+  bad_code_verifier: 'That sign-in was started in another tab or browser. Try again here.',
+  anonymous_provider_disabled: 'Using Cadence as a guest is switched off for this copy. Create an account instead.',
+  user_not_found: 'This account no longer exists.'
 };
 /**
  * A database error in plain words. The sentences schema.sql raises on purpose
@@ -88,6 +98,10 @@ export function sessionFromLink(hash) {
   return null;
 }
 
+/** Who a session is for, as kept here: the ID, the email, whether it is a
+    guest, and the ways it can sign in ("email", "google"). */
+const whoFrom = (u) => ({ id: u.id, email: u.email || '', anonymous: !!u.is_anonymous, providers: Array.isArray(u.app_metadata?.providers) ? u.app_metadata.providers : [] });
+
 /** The account's copy is not the version this device last saw. */
 export class PlanChanged extends Error {
   constructor() { super('Your plan was changed somewhere else.'); this.changed = true; }
@@ -116,7 +130,9 @@ export function createCloud({ url, anonKey, session = null, onSession = () => {}
       res = await call.request;
       data = await res.json().catch(() => ({}));
     } catch { throw Object.assign(new Error(OFFLINE), { offline: true }); } finally { call.done(); }
-    if (!res.ok) throw Object.assign(new Error(authMessage(data, res.status)), { status: res.status, code: data.error_code || '' });
+    // `said`: Supabase itself refused, not something in the way (a school's web
+    // filter answers 403 with a page of its own, which must not end a session).
+    if (!res.ok) throw Object.assign(new Error(authMessage(data, res.status)), { status: res.status, code: data.error_code || '', said: !!(data.error_code || data.msg || data.error_description || data.error) });
     return data;
   }
 
@@ -128,7 +144,7 @@ export function createCloud({ url, anonKey, session = null, onSession = () => {}
       access_token: data.access_token,
       refresh_token: data.refresh_token,
       expires_at: Date.now() + (data.expires_in || 3600) * 1000,
-      user: data.user ? { id: data.user.id, email: data.user.email } : current?.user
+      user: data.user ? whoFrom(data.user) : current?.user
     };
     lastSave = onSession(current);
     return current;
@@ -172,7 +188,7 @@ export function createCloud({ url, anonKey, session = null, onSession = () => {}
         // Only the service saying "this token is no good" ends the session.
         // Being offline, or the service having a bad minute, does not: the
         // session is kept and the next attempt tries again.
-        if (e.status >= 400 && e.status < 500 && e.status !== 429) {
+        if (e.said && e.status >= 400 && e.status < 500 && e.status !== 429) {
           current = null;
           onSession(null);
           throw new Error('Your session ended. Sign in again.');
@@ -206,16 +222,86 @@ export function createCloud({ url, anonKey, session = null, onSession = () => {}
   return {
     get signedIn() { return !!current; },
     get session() { return current; },
-    user: () => (current?.user ? { id: current.user.id, email: current.user.email } : null),
+    user: () => (current?.user ? { id: current.user.id, email: current.user.email || '', anonymous: !!current.user.anonymous, providers: [...(current.user.providers || [])] } : null),
     token: fresh,
     rest,
+
+    /** Takes up a session saved by another page (or set aside earlier), without asking anyone. */
+    resume(session) { current = session?.access_token && session?.refresh_token ? session : null; return !!current; },
+
+    /** A guest: a Supabase anonymous account, with nothing but an ID. */
+    async startGuest() { return keep(await authCall('signup', { data: {} })); },
+
+    /**
+     * Adds an email to the guest signed in here. Supabase emails a code, and the
+     * guest keeps its ID once the code is typed (confirmEmail). Throws with code
+     * 'email_exists' when the address already has an account.
+     */
+    async addEmail(email, returnTo = '') {
+      await fresh();
+      await authCall(`user${returnTo ? `?redirect_to=${encodeURIComponent(returnTo)}` : ''}`, { email }, { method: 'PUT', auth: true });
+    },
+    /** The code sent by addEmail: the same account, now with an email and no longer a guest. */
+    async confirmEmail(email, code) {
+      keep(await authCall('verify', { type: 'email_change', email, token: String(code).trim() }));
+      return current;
+    },
+
+    /** A new token now, whatever the old one's time: what the account is has changed (a guest got an email). */
+    async renew() {
+      if (!current) throw new Error('Sign in first');
+      current = { ...current, expires_at: 0 };
+      await fresh();
+      return this.user();
+    },
+
+    /** Does the account signed in here still exist? true, false, or null when that cannot be told. */
+    async exists() {
+      if (!current) return null;
+      try { await authCall('user', null, { method: 'GET', auth: true }); return true; }
+      catch (e) { return e.said && [401, 403, 404].includes(e.status) && e.code !== 'bad_jwt' ? false : null; }
+    },
+
+    /** Where to send the browser to sign in with Google (PKCE: `challenge` is the hash of a secret kept by the caller). */
+    googleUrl({ challenge, redirectTo, hint = '', prompt = 'select_account' }) {
+      const q = new URLSearchParams({ provider: 'google', redirect_to: redirectTo, code_challenge: challenge, code_challenge_method: 's256', prompt });
+      if (hint) q.set('login_hint', hint);
+      return `${base}/auth/v1/authorize?${q}`;
+    },
+    /** The same, to add Google to the account (or guest) signed in here, keeping its ID. */
+    async linkUrl({ challenge, redirectTo }) {
+      await fresh();
+      const q = new URLSearchParams({ provider: 'google', redirect_to: redirectTo, code_challenge: challenge, code_challenge_method: 's256', skip_http_redirect: 'true', prompt: 'select_account' });
+      const got = await authCall(`user/identities/authorize?${q}`, null, { method: 'GET', auth: true });
+      if (!got?.url) throw new Error('Google could not be reached. Try again.');
+      return got.url;
+    },
+    /** The code Google's sign-in came back with, and the secret, for a session. */
+    async exchange(code, verifier) {
+      keep(await authCall('token?grant_type=pkce', { auth_code: code, code_verifier: verifier }));
+      return current;
+    },
+
+    /** Has this account confirmed it is 13 or older and agreed to the terms (supabase/schema.sql registrations)? */
+    async registered() {
+      const rows = await rest('registrations?select=confirmed_at');
+      return Array.isArray(rows) && rows.length > 0;
+    },
+    /** Records that it has, for the policy version agreed to. */
+    register({ policy, fromGuest = false }) {
+      return rest('rpc/complete_registration', { method: 'POST', body: { p_policy: String(policy || ''), p_from_guest: !!fromGuest } });
+    },
+    /** Deletes the account signed in here. The database checks the word and how recently it was signed in to. */
+    deleteAccount(confirmation) {
+      return rest('rpc/delete_my_account', { method: 'POST', body: { confirmation } });
+    },
 
     /**
      * Step one: email a code. `returnTo` is where a sign-in link should come
      * back to, for projects whose email carries a link; it has to be on the
      * project's list of allowed addresses or Supabase uses its own default.
      */
-    sendCode: (email, returnTo = '') => authCall(`otp${returnTo ? `?redirect_to=${encodeURIComponent(returnTo)}` : ''}`, { email, create_user: true })
+    sendCode: (email, returnTo = '', { create = true } = {}) => authCall(`otp${returnTo ? `?redirect_to=${encodeURIComponent(returnTo)}` : ''}`, { email, create_user: create })
       .then(() => ({ sent: true })),
 
     /** Step two: trade the code for a session. */

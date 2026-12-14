@@ -118,6 +118,19 @@ check('Fonts are served from this site', bool(faces) and not missing and not out
       f'missing: {missing}' if missing else f'loaded from elsewhere: {outside}' if outside else 'no @font-face found')
 check('The font licences ship with the fonts', all((ROOT / 'src/fonts' / f).is_file() for f in ('inter-LICENSE.txt', 'atkinson-next-LICENSE.txt')))
 
+# The week beside the sign-up form is the homepage's example, line for line.
+art = read('src/panel/views/startArt.js')
+home = re.search(r'<!-- evening:week -->(.*?)<!-- /evening:week -->', read('index.html'), re.S)
+shown, real = [], set()
+for day, body in re.findall(r"\['(\w+day)', \[(.*?)\]\]", art):
+    shown += [(day, *b) for b in re.findall(r"\['(\w+)', '([^']+)', '([^']+)', '([^']+)'\]?", body + ']')]
+for col in re.split(r'<li class="ev-col', home.group(1) if home else '')[1:]:
+    day = re.search(r'class="ev-day">(\w+)', col).group(1)
+    for kind, item in re.findall(r'<li class="ev-item k-(\w+)[^"]*"(.*?)</li>', col, re.S):
+        real.add((day, kind, *(re.search(rf'class="{c}">([^<]*)', item).group(1) for c in ('ev-what', 'ev-time', 'ev-len'))))
+real = {b for b in real if b[1] != 'school'}
+check('The week beside the sign-up form is the homepage example', len(shown) > 5 and set(shown) == real, f'differs: {sorted(set(shown) ^ real)[:3]}')
+
 for needle in ('privacy.html', 'terms.html'):
     check(f'Homepage links {needle}', needle in read('index.html'))
     check(f'Sign-in screen links {needle}', needle in read('src/panel/views/signin.js'))
@@ -342,6 +355,7 @@ for name in PAGES:
         if re.match(r'(https?:|mailto:|tel:)', href):
             continue
         path, _, frag = href.partition('#')
+        path = path.partition('?')[0]                                  # /app.html?start=create is app.html
         if path in ('', ):
             target = name
         elif path in ('./', '/'):
@@ -373,10 +387,10 @@ home = read('index.html')
 hero = home[home.find('<div class="hero">'):home.find('<section')]
 hero_links = re.findall(r'<a\b[^>]*>', hero)
 check('The homepage has its main button in the first screenful',
-      any('primary' in a and re.search(r'href="/?app(\.html)?"', a) for a in hero_links))
+      any('primary' in a and re.search(r'href="/?app(\.html)?(\?start=create)?"', a) for a in hero_links))
 site_js = without_comments(read('site.js'))
 check('The homepage keeps its buttons in reach on a phone',
-      bool(re.search(r'<header class="nav nav-home">.*?<div class="actions">\s*<a class="btn[^"]*" href="/app\.html">Open Cadence</a>', home, re.S))
+      bool(re.search(r'<header class="nav nav-home">.*?<div class="actions">\s*<a class="btn[^"]*" href="/app\.html\?start=signin">Sign In</a>', home, re.S))
       and re.search(r'max-width: 639\.98px\) \{[^}]*\} \.nav-home \.actions \.btn\.plain \{ display: inline-flex', read('site.css')) is not None)
 # The landing page's own rules: one typeface, a short header, six sections, no bands.
 families = set(re.findall(r'@font-face \{\s*font-family: "([^"]+)"', read('site.css')))
@@ -564,7 +578,7 @@ check('The counting tables are granted to nobody', not exposed and hidden_tables
 to_anyone = [' '.join(g.split()) for g in re.findall(r'grant [^;]*\bto\b[^;]*\banon\b[^;]*;', schema)]
 ALLOWED_TO_ANYONE = {'grant usage on schema public to anon, authenticated;', 'grant execute on function count_visit(text, text, text) to anon, authenticated;',
                      # The usage counts (lib/metrics.js): record one word for a random ID, or forget that ID's rows.
-                     'grant execute on function record_usage(uuid, text), forget_usage(uuid) to anon, authenticated;',
+                     'grant execute on function record_usage(uuid, text, date), forget_usage(uuid) to anon, authenticated;',
                      # How the app is used, and the sign-up screen's daily numbers (src/panel/insight.js).
                      'grant execute on function record_events(uuid, uuid, jsonb), count_steps(text[]) to anon, authenticated;'}
 check('Nothing in the database is granted to people who are not signed in, except the visit counter and the usage counts',
@@ -586,9 +600,11 @@ undropped_triggers = [f'{name} on {table}' for name, table in re.findall(r'creat
 check('Every trigger is dropped before it is made, so the file runs twice', not undropped_triggers, ', '.join(undropped_triggers))
 unprotected = sorted(t for t in re.findall(r'create table if not exists (\w+)', schema) if f'alter table {t} enable row level security;' not in schema)
 check('Every table has row level security switched on', not unprotected, ', '.join(unprotected))
+# planner_state lets a guest keep its own row; registrations is read only by its owner and written by a function.
+OWN_ROW = {'planner_state': 'create policy "guests and registered accounts" on planner_state as restrictive', 'registrations': 'create policy "see own registration" on registrations for select using (user_id = (select auth.uid()));'}
 open_to_anonymous = sorted(t for t in re.findall(r'create table if not exists (\w+)', schema)
-                           if t in granted and f'create policy "not for anonymous accounts" on {t} as restrictive' not in schema)
-check('Hidden anonymous accounts can reach no table the app uses', not open_to_anonymous, ', '.join(open_to_anonymous))
+                           if t in granted and (OWN_ROW[t] not in schema if t in OWN_ROW else f'create policy "not for anonymous accounts" on {t} as restrictive' not in schema))
+check('Anonymous accounts (guests, and the hidden account) reach only their own week', not open_to_anonymous, ', '.join(open_to_anonymous))
 check('A profile row is made with every account', 'after insert on auth.users' in schema and 'handle_new_user' in schema)
 for fn in ('netlify/functions/agent.mjs', 'netlify/functions/visit.mjs'):
     check(f'{fn} reads the key under its new name and its old one', 'process.env.SUPABASE_KEY || process.env.SUPABASE_ANON_KEY' in read(fn))

@@ -22,6 +22,8 @@ import { settleBlock, currentBlock, nextDayBlock } from '../lib/scheduler.js';
 import { CONFIG, cloudConfigured } from '../config.js';
 import { weekProgress, settleStreak, showUpStreak, sessionMinutes, isFixed, weekStart } from '../lib/habits.js';
 import { dateKey, addDays, startOfDay, atTime, uid, MIN, DAY } from '../lib/util.js';
+import { mergePlans } from '../lib/merge.js';
+import { setAside, asides, takeAside, dropAsides } from '../lib/aside.js';
 
 export const params = new URLSearchParams(location.search);
 // The website's pages (app.html, demo.html) carry class="web" on <body>. That,
@@ -228,7 +230,9 @@ export async function boot() {
   // Someone opening a sign-in link arrives with the session in the address.
   // It is read and taken out of the address before anything else happens, so
   // it is not left in the address bar or in the browser's history.
-  const link = !DEMO && STANDALONE ? sessionFromLink(location.hash) : null;
+  // The same for a page coming back from Google's sign-in (?code=).
+  const google = !DEMO && STANDALONE ? googleReturn() : null;
+  const link = !google && !DEMO && STANDALONE ? sessionFromLink(location.hash) : null;
   if (link) history.replaceState(history.state, '', location.pathname + location.search);
 
   app.S = await loadState();
@@ -247,6 +251,7 @@ export async function boot() {
   rebuildSync();
   if (app.cloud) { watchAccount(); watchStoredAccount(); }
   if (STANDALONE) watchSources();
+  if (google && app.cloud) await finishGoogle(google);
   if (link && app.cloud) await arriveByLink(link);
   // The same thing arriving on a page that is already open (the link's
   // address pasted into this tab) changes only the part after the #, which
@@ -274,7 +279,13 @@ export async function boot() {
     return;
   }
   if (insideCanvas && !app.S.profile.name) fetchName();
-  if (app.cloud?.signedIn) await syncDown();
+  if (app.cloud?.signedIn || app.S.account?.mode === 'guest') await syncDown();
+  // Left over from an earlier visit: a guest account whose week went to an
+  // account, and a registration that could not be recorded then.
+  if (app.S.cloud?.guestLeft) dropGuest();
+  if (app.S.cloud?.registerDue && app.S.account?.mode === 'cloud' && app.cloud?.signedIn) {
+    app.cloud.register({ policy: POLICY_CHANGE.date }).then(() => update((st) => { st.cloud.registerDue = false; return st; })).catch(() => {});
+  }
   if (insideCanvas && app.S.profile.onboarded && shouldAutoSync()) syncCanvas({ quiet: true });
   if (app.S.profile.onboarded && sourcesStale()) refreshSources({ quiet: true });
   if (app.S.profile.onboarded) watchMail();
@@ -305,7 +316,8 @@ function startUsage() {
 
 /** Crew (partners, clubs) rides on the same sign-in as everything else. */
 export function rebuildSync() {
-  app.sync = createSync(app.S, { demo: DEMO, cloud: app.cloud });
+  // Crew needs an account: a guest's anonymous one is refused by the database.
+  app.sync = createSync(app.S, { demo: DEMO, cloud: app.S?.account?.mode === 'cloud' ? app.cloud : null });
   app.crew = { feed: [], partners: [], clubs: [], nudges: [], loaded: false, loading: false, error: null };
 }
 
@@ -356,8 +368,27 @@ async function seedDemo({ onlyIfStale = false } = {}) {
 }
 
 // ------------------------------------------------------------- accounts
+//
+// See docs/design/ACCOUNTS.md. Someone here is one of: a guest (Continue as
+// Guest: a Supabase anonymous account, made in the background, whose plan is
+// saved like any other), an account (an email with a password or a code, or
+// Google), a name kept in this browser only (from before guests, or a copy
+// with no database), or the demo. Signing in to an account changes nothing
+// here until its plan has been read and, if two plans meet, the person has
+// chosen (enter). Signing out never deletes anything; deleting is
+// deleteAccount, on a screen of its own (views/manage.js).
 
-/** Start an account that lives in this browser: a name, nothing else. */
+/** Does this account keep a copy of its plan in the database: an account, or a guest? */
+export const keepsCopy = (a = app.S?.account) => a?.mode === 'cloud' || a?.mode === 'guest';
+
+/** A connection to the account service of its own. Its session is kept by it
+    alone until the account it signed in to is ready to be used here. */
+const newCloud = () => createCloud({ url: CONFIG.supabaseUrl, anonKey: CONFIG.supabaseKey });
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Start an account that lives in this browser: a name, nothing else. Only
+    where there is no database (src/config.js); everywhere else that is a guest. */
 export async function signInLocal(name) {
   const clean = String(name || '').trim().slice(0, 60);
   if (!clean) throw new Error('Enter a name for Cadence to call you.');
@@ -383,6 +414,12 @@ function consentStamp() {
   try { return localStorage.getItem('cadence.consented-at') || null; } catch { return null; }
 }
 
+/** Notes, in this browser, that the person has just agreed (the box on Create
+    Account, or the words beside Continue as Guest). */
+export function noteConsent() {
+  try { if (!localStorage.getItem('cadence.consented-at')) localStorage.setItem('cadence.consented-at', new Date().toISOString()); } catch { /* recorded with the plan instead */ }
+}
+
 /**
  * Ask the browser not to clear this site's storage on its own. Without it,
  * Safari drops a site's storage after a week without a visit, and an account
@@ -393,25 +430,150 @@ export function keepStorage() {
   try { navigator.storage?.persist?.().catch(() => {}); } catch { /* not offered here */ }
 }
 
-/** Step two of email sign-in, with the code from the email. */
-export async function signInCloud(email, code, name) {
-  if (!app.cloud) throw new Error('Email sign-in is not set up for this copy of Cadence');
-  await app.cloud.verify(email, code, name);
-  return finishCloudSignIn(name);
+// ------------------------------------------------------------------ guests
+
+/** Continue as Guest. The week starts here at once, offline too, and is saved
+    to a guest account as soon as one can be made (ensureGuest). The words next
+    to the button say that pressing it agrees to the terms. */
+export async function startGuest() {
+  if (!cloudConfigured()) throw new Error('Saving a guest week needs Cadence\'s database, which this copy does not have. Start with a name instead.');
+  noteConsent();
+  guestRetry = 0;                         // pressing the button is worth trying again at once
+  await persist((st) => {
+    st.account = { mode: 'guest', id: null, email: '', name: '', createdAt: new Date().toISOString() };
+    consentNow(st);
+    Object.assign(st.cloud, { session: null, seenAt: null, sentAt: null, sentPrint: null, error: null, conflict: false });
+  }, { recalc: false });
+  keepStorage();
+  app.cloud.resume(null);
+  rebuildSync();
+  syncDown();
 }
 
-/** Sign in with an email and the password set on the account. */
-export async function signInPassword(email, password, name) {
-  if (!app.cloud) throw new Error('Email sign-in is not set up for this copy of Cadence');
-  await app.cloud.signInWithPassword(email, password);
-  // As with a code (cloud.verify): the name partners and clubs see goes up
-  // with the sign-in, and failing to write it does not undo the sign-in.
-  if (name) { try { await app.cloud.setName(name); } catch { /* written again the next time the name is saved */ } }
-  return finishCloudSignIn(name);
+let guestRetry = 0;
+/**
+ * The guest's account in the database: the session already saved here (by
+ * this page or another), or a new one. Runs inside the sync queue, so one page
+ * at a time; after a refusal it waits before asking again.
+ */
+async function ensureGuest() {
+  if (app.S.account?.mode !== 'guest' || app.cloud.signedIn) return;
+  const kept = app.S.cloud?.session;
+  if (kept && app.cloud.resume(kept)) {
+    if (!app.S.account.id || app.S.account.id === app.cloud.user()?.id) return claimGuest();
+    await app.cloud.forget();                 // someone else's session: not this guest's
+  }
+  if (Date.now() < guestRetry) return;
+  try { await app.cloud.startGuest(); }
+  catch (e) {
+    guestRetry = Date.now() + (e.status === 429 ? 5 : 1) * MIN;
+    const said = e.status === 429 ? 'Many people started as guests on this network in the last hour. Your week is safe in this browser and is saved as soon as Cadence lets it in.'
+      : e.offline ? 'Your week is safe in this browser. It is saved to Cadence when there is a connection.' : e.message;
+    app.S = await update((st) => { st.cloud.error = said; return st; });
+    return;
+  }
+  await claimGuest();
 }
+
+/** Takes the guest account just made (or found) as this browser's, unless
+    the person left guest mode meanwhile. A different account from the one the
+    plan was last saved to (that one was cleaned up) starts its copy afresh. */
+async function claimGuest() {
+  const user = app.cloud.user();
+  app.S = await update((st) => {
+    if (st.account?.mode !== 'guest') return st;
+    if (st.account.id && st.account.id !== user.id) Object.assign(st.cloud, { seenAt: null, sentAt: null, sentPrint: null });
+    st.account.id = user.id;
+    st.cloud.session = app.cloud.session;
+    st.cloud.error = null;
+    return st;
+  });
+  if (app.S.account?.mode !== 'guest') await app.cloud.forget();
+}
+
+/**
+ * The guest signed in here has an email or Google now. It is the same
+ * account, with the same row, so nothing moves and nothing can be doubled.
+ * Its password (typed on Create Account) is set now, and the registration
+ * recorded; either is tried again later if it cannot be done now.
+ */
+async function becomeAccount({ password = '' } = {}) {
+  const user = app.cloud.user();
+  let passwordError = '';
+  if (password) { try { await app.cloud.setPassword(password); } catch (e) { passwordError = e.message; } }
+  const registered = await app.cloud.register({ policy: POLICY_CHANGE.date, fromGuest: true }).then(() => true, () => false);
+  try { localStorage.setItem(HAD_ACCOUNT, '1'); } catch { /* the screen just opens on Create Account */ }
+  await persist((st) => {
+    st.account = { ...st.account, mode: 'cloud', id: user.id, email: user.email };
+    st.cloud.session = app.cloud.session;
+    st.cloud.registerDue = !registered;
+  }, { recalc: false, edit: false });
+  rebuildSync();
+  syncDown();
+  return { done: true, passwordError, became: true };
+}
+
+/** After an answer was lost: is the guest signed in here an account now? */
+async function becameAccount() {
+  if (app.S.account?.mode !== 'guest' || !app.cloud?.signedIn) return false;
+  try { const u = await app.cloud.renew(); return !!u && !u.anonymous && u.id === app.S.account.id; } catch { return false; }
+}
+
+// ------------------------------------------------------- making an account
+
+/** Where an emailed link comes back to: this app, on the website. */
+const signInReturn = () => (/^https?:$/.test(location.protocol) ? new URL('/app', location.origin).href
+  : CONFIG.site?.domain ? `https://${CONFIG.site.domain}/app` : '');
+
+/**
+ * Create Account with an email: emails a code. A guest keeps its own account,
+ * which gets the email ('guest'); anyone else, or a guest whose email already
+ * has an account, gets the code that makes or opens that account ('new'). The
+ * reply is the same either way, so no one can use this to learn who has an
+ * account.
+ */
+export async function sendRegistrationCode(email) {
+  if (!app.cloud) throw new Error('Accounts are not set up for this copy of Cadence.');
+  if (app.S.account?.mode === 'guest') {
+    await syncDown();
+    if (app.cloud.signedIn && app.cloud.user()?.anonymous) {
+      try { await app.cloud.addEmail(email, signInReturn()); await noteSignInEmail(email); return 'guest'; }
+      catch (e) { if (e.code !== 'email_exists') throw e; }
+    }
+  }
+  await app.cloud.sendCode(email, signInReturn());
+  await noteSignInEmail(email);
+  return 'new';
+}
+
+/** The code from that email. `kind` is what sendRegistrationCode returned. */
+export async function confirmRegistration(email, code, { kind, password = '', name = '' } = {}) {
+  if (kind === 'guest') {
+    try { await app.cloud.confirmEmail(email, code); }
+    catch (e) { if (!(await becameAccount())) throw e; }      // it may have worked, and only the answer was lost
+    return becomeAccount({ password });
+  }
+  return enter((c) => c.verify(email, code, name), { consented: true, name, password });
+}
+
+// ---------------------------------------------------------------- signing in
+
+/** Sign In with an email and password. */
+export const signInPassword = (email, password) => enter((c) => c.signInWithPassword(email, password));
+
+/** Forgot password: a code to the email, which signs in. An address with no
+    account gets no email, and is told the same as one with an account. */
+export async function sendSignInCode(email) {
+  if (!app.cloud) throw new Error('Accounts are not set up for this copy of Cadence.');
+  try { await app.cloud.sendCode(email, signInReturn(), { create: false }); }
+  catch (e) { if (e.code !== 'otp_disabled') throw e; }
+  await noteSignInEmail(email);
+}
+/** The code from that email. */
+export const signInWithCode = (email, code) => enter((c) => c.verify(email, code, ''));
 
 // Whether an email account has been used in this browser before, so the
-// sign-in screen opens on "Sign in" rather than "Create an account". Only a
+// sign-in screen opens on "Sign In" rather than "Create Account". Only a
 // yes or no: no email or anything else about the account is kept for this.
 const HAD_ACCOUNT = 'cadence.had-account';
 // Has an account ever been made on this device? A yes or no, so the sign-in screen can offer to sign in instead of make one.
@@ -420,9 +582,143 @@ export const hadAccount = () => { try { return localStorage.getItem(HAD_ACCOUNT)
 export const forgetHadAccount = () => { try { localStorage.removeItem(HAD_ACCOUNT); } catch { /* nothing stored */ } };
 
 /**
+ * Signing in, made safe. `how` signs in a connection of its own; nothing here
+ * changes until the account's plan is read and any question about it is
+ * answered. Returns {done}, {conflict} or {finish}; for the last two the
+ * sign-in waits in app.entry for the person's answer (chooseEntry,
+ * finishRegistration). If the plan cannot be read, the sign-in is undone and
+ * nothing here has changed.
+ */
+async function enter(how, { consented = false, name = '', password = '' } = {}) {
+  if (!app.cloud) throw new Error('Accounts are not set up for this copy of Cadence.');
+  const next = newCloud();
+  await how(next);
+  const user = next.user();
+  try { localStorage.setItem(HAD_ACCOUNT, '1'); } catch { /* the screen just opens on Create Account */ }
+  let passwordError = '';
+  if (password) { try { await next.setPassword(password); } catch (e) { passwordError = e.message; } }
+  let remote = null;
+  for (let attempt = 0; ; attempt++) {
+    try { remote = await next.pull(); break; } catch {
+      if (attempt < 2) { await wait(700); continue; }
+      await next.signOut();
+      throw new Error('You were signed in, but your saved plan could not be loaded, so nothing was changed. Check your connection and sign in again.');
+    }
+  }
+  const entry = { next, user, remote, name, passwordError };
+  // 13 or older and the terms: asked of a new account, never of a returning one.
+  // An email account an older copy of Cadence made agreed there, and its plan says when.
+  const known = await next.registered().catch(() => null);
+  if (known === false) {
+    const agreedBefore = !!remote?.data?.profile?.consentedAt && user.providers.includes('email');
+    if (!consented && !agreedBefore) { app.entry = entry; return { finish: true, passwordError }; }
+    const ok = await next.register({ policy: POLICY_CHANGE.date }).then(() => true, () => false);
+    if (!ok && !user.providers.includes('email')) { app.entry = entry; return { finish: true, passwordError }; }
+  }
+  return { ...(await place(entry)), passwordError };
+}
+
+/** The sign-in waiting in app.entry, now that the box is ticked. */
+export async function finishRegistration() {
+  const entry = app.entry;
+  if (!entry) throw new Error('Sign in again.');
+  await entry.next.register({ policy: POLICY_CHANGE.date });
+  return place(entry);
+}
+
+/** Not now, at that step: the sign-in is dropped, and an account Google made
+    a moment ago, with nothing in it, is deleted again. */
+export async function cancelRegistration() {
+  const entry = app.entry;
+  app.entry = null;
+  if (!entry) return;
+  if (!entry.remote && !entry.user.providers.includes('email')) await entry.next.deleteAccount('DELETE').catch(() => {});
+  await entry.next.signOut();
+}
+
+/** Two plans meet (this browser's and the account's) only if both hold
+    something; then the person chooses. Otherwise the sign-in goes ahead. */
+async function place(entry) {
+  const same = app.S.account?.mode === 'cloud' && app.S.account.id === entry.user.id && !!app.S.cloud?.seenAt;
+  if (!same && entry.remote && hasSubstance(app.S)) { app.entry = entry; return { conflict: true }; }
+  await settleEntry(entry, same ? 'same' : entry.remote ? 'account' : 'device');
+  return { done: true };
+}
+
+/** "Which plan?" answered for a sign-in: 'both', 'account' or 'device'. */
+export async function chooseEntry(choice) {
+  const entry = app.entry;
+  if (!entry) throw new Error('Sign in again.');
+  const added = await settleEntry(entry, choice);
+  app.entry = null;
+  return added;
+}
+
+/**
+ * Switches this browser to the account `entry` signed in to. The account gets
+ * the result first, so if saving fails nothing here has changed. What is not
+ * kept is set aside here for 30 days (lib/aside.js), and a guest left behind
+ * is deleted once the account has the week. Returns what was brought along.
+ */
+async function settleEntry(entry, choice) {
+  const { next, user } = entry;
+  let { remote } = entry;
+  const here = await loadState();
+  const was = here.account || {};
+  const guest = was.mode === 'guest' && was.id && was.id !== user.id && here.cloud?.session ? { id: was.id, session: here.cloud.session } : null;
+  let plan = null, added = null, at = remote?.editedAt || null;
+  for (let round = 0; choice === 'both' || choice === 'device'; round++) {
+    const mine = portable(here);
+    if (choice === 'both') ({ plan, added } = mergePlans(normalize(structuredClone(remote.data)), mine));
+    else plan = mine;
+    const stamp = new Date().toISOString();
+    try { at = await next.push({ ...plan, editedAt: stamp }, { expect: remote?.editedAt || null }); break; }
+    catch (e) {
+      if (!e.changed || round >= 2) throw e;
+      remote = await next.pull();            // saved somewhere else meanwhile: join again with what is there now
+    }
+  }
+  if (choice === 'account' && hasSubstance(here)) await setAside({ why: 'choice', state: here });
+  if (choice === 'device' && remote && hasSubstance(remote.data || {})) await setAside({ why: 'choice', state: { ...normalize(structuredClone(remote.data)), account: { mode: 'cloud', id: user.id, email: user.email, name: '' } } });
+  const now = new Date().toISOString();
+  app.S = await update((local) => {
+    const base = choice === 'same' ? local : normalize(structuredClone(choice === 'account' ? remote.data : plan));
+    const st = choice === 'same' ? local : { ...adopt(local, base), editedAt: choice === 'account' ? remote.editedAt : at };
+    const known = st.account?.name || st.profile.name || local.account?.name || '';
+    st.account = { mode: 'cloud', id: user.id, email: user.email, name: String(entry.name || known || '').trim(), createdAt: local.account?.createdAt || now };
+    if (st.account.name) st.profile.name = st.account.name;
+    consentNow(st);
+    st.cloud = { ...st.cloud, session: next.session, pulledAt: now, error: null, conflict: false, sentAt: null, sentPrint: null };
+    if (choice !== 'same') st.cloud.seenAt = choice === 'account' ? remote.editedAt : at;
+    if (guest) st.cloud.guestLeft = guest;
+    recompute(st);
+    return st;
+  });
+  app.cloud.resume(next.session);
+  if (entry.name && app.S.account.name) app.cloud.setName(app.S.account.name).catch(() => {});
+  document.dispatchEvent(new Event('cadence:edited'));
+  rebuildSync();
+  if (choice === 'same') await syncDown();
+  dropGuest();
+  updateBadge();
+  return added;
+}
+
+/** A guest account left behind when its week went to an account: deleted,
+    now or at a later open if that fails. */
+async function dropGuest() {
+  const g = app.S?.cloud?.guestLeft;
+  if (!g?.session || !cloudConfigured()) return;
+  const c = createCloud({ url: CONFIG.supabaseUrl, anonKey: CONFIG.supabaseKey, session: g.session });
+  try { await c.deleteAccount('DELETE'); }
+  catch (e) { if (!e.said && e.status !== 401 && !/session ended/i.test(e.message)) return; }
+  app.S = await update((st) => { st.cloud.guestLeft = null; return st; });
+}
+
+/**
  * Step two the other way: the email had a link in it and this is where it
- * led. The session is already made; what is left is the same as with a code,
- * except that nobody has typed a name, so it is asked for if none is known.
+ * led. A link for the account signed in here (a guest adding an email) keeps
+ * it; any other is a sign-in, made the same safe way as with a code.
  */
 export async function arriveByLink(link) {
   // Signed out, the reason goes on the sign-in screen. Signed in, that screen
@@ -430,17 +726,23 @@ export async function arriveByLink(link) {
   const fail = (message) => { if (signedIn()) app.linkProblem = message; else app.signin = { step: 'start', error: message, errorFor: 'email' }; };
   if (link.error) return fail(link.error);
   try {
-    // Already signed in here with an email: the link may only be for that
-    // account. Otherwise, only for the address a code was asked for from this
-    // browser in the last hour (noteSignInEmail).
-    const mine = app.S.account?.mode === 'cloud' && app.cloud.signedIn ? app.S.account.id : null;
+    // Already signed in here: the link may only be for that account.
+    // Otherwise, only for the address a code was asked for from this browser
+    // in the last hour (noteSignInEmail).
+    const mine = keepsCopy(app.S.account) && app.cloud.signedIn ? app.S.account.id : null;
     const asked = app.S.cloud?.linkAsked;
     const recent = asked && Date.now() - Number(asked.at) < 3600e3 ? String(asked.email || '') : '';
-    await app.cloud.adoptLink(link, mine ? { onlyFor: mine } : { expectEmail: recent });
+    if (mine) {
+      const c = newCloud();
+      await c.adoptLink(link, { onlyFor: mine });
+      app.cloud.resume(c.session);
+      await persist((st) => { st.cloud.session = c.session; st.cloud.linkAsked = null; }, { recalc: false, edit: false });
+      if (app.S.account.mode === 'guest' && !c.user().anonymous) await becomeAccount();
+      return;
+    }
+    const r = await enter((c) => c.adoptLink(link, { expectEmail: recent }));
     app.S = await update((st) => { if (st.cloud) st.cloud.linkAsked = null; return st; });
-    const { conflict, remote } = await finishCloudSignIn('');
-    app.signin = conflict ? { step: 'conflict', remote, email: app.cloud.user()?.email || '' }
-      : app.S.account?.name ? null : { step: 'name' };
+    app.signin = r.conflict ? { step: 'conflict' } : r.finish ? { step: 'finish' } : app.S.account?.name ? null : { step: 'name' };
   } catch (e) { fail(e.message); }
 }
 
@@ -457,62 +759,20 @@ export async function nameAccount(name) {
   if (!clean) throw new Error('Enter a name for Cadence to call you.');
   await persist((st) => { st.account.name = clean; st.profile.name = clean; }, { recalc: false });
   // The profile row is what partners and clubs see; the plan does not wait on it.
-  try { await app.cloud?.setName(clean); } catch { /* written again the next time the name is saved */ }
-}
-
-/** Decides what happens to a plan already on this device, once the account is known. */
-async function finishCloudSignIn(name) {
-  const user = app.cloud.user();
-  try { localStorage.setItem(HAD_ACCOUNT, '1'); } catch { /* the screen just opens on "Create an account" */ }
-
-  // "Could not load your plan" is not "you have no plan". Treating it as one
-  // would save this device's (possibly empty) plan over the account's, so if
-  // the account cannot be read the sign-in is undone and nothing is changed.
-  let remote = null;
-  for (let attempt = 0; ; attempt++) {
-    try { remote = await app.cloud.pull(); break; } catch (e) {
-      if (attempt < 2) { await new Promise((r) => setTimeout(r, 700)); continue; }
-      await app.cloud.signOut();
-      throw new Error('You were signed in, but your saved plan could not be loaded, so nothing was changed. Check your connection and sign in again.');
-    }
-  }
-
-  // Signing back in to the account this device was already using (a session
-  // that ended) is not a meeting of two plans: the device knows which version
-  // it last matched, so the ordinary rules decide, and usually nothing is asked.
-  if (app.S.account?.mode === 'cloud' && app.S.account.id === user.id && app.S.cloud?.seenAt) {
-    rebuildSync();
-    await syncDown();
-    return { conflict: planConflict(), remote };
-  }
-
-  const conflict = !!remote && hasSubstance(app.S);     // two plans: the screen asks which to keep
-  if (remote && !conflict) await adoptRemote(remote);
-  await persist((st) => {
-    const known = st.account?.name || st.profile.name || '';
-    st.account = { mode: 'cloud', id: user.id, email: user.email, name: String(name || known || '').trim(), createdAt: st.account?.createdAt || new Date().toISOString() };
-    if (st.account.name) st.profile.name = st.account.name;
-    consentNow(st);
-    st.cloud.pulledAt = new Date().toISOString();
-    // Nothing syncs in either direction until the person has said which plan
-    // to keep. The flag is saved, so closing the tab at this point cannot let
-    // one overwrite the other.
-    st.cloud.conflict = conflict ? 'signin' : false;
-    if (!remote || conflict) st.cloud.seenAt = null;
-  }, { edit: false });
-  rebuildSync();
-  if (!remote) await pushNow();
-  return { conflict, remote };
+  if (app.S.account?.mode === 'cloud') { try { await app.cloud?.setName(clean); } catch { /* written again the next time the name is saved */ } }
 }
 
 /** Is there an unanswered "which plan?" question on this device? */
 export const planConflict = () => !DEMO && !!app.S?.cloud?.conflict;
 
-/** Answer it: keep the account's plan, or this device's. */
+/** Answer it, for an account this device was already using: keep the
+    account's plan, or this device's. The one not kept is set aside. */
 export async function resolvePlanConflict(keep, remote = null) {
   if (keep === 'cloud') {
     const saved = (await app.cloud.pull().catch(() => null)) || remote;
     if (!saved) throw new Error('Could not load the plan saved to your account. Try again.');
+    const here = await loadState();
+    if (hasSubstance(here)) await setAside({ why: 'choice', state: here }).catch(() => {});
     // The student chose this plan over the one here, unsaved changes and all.
     await adoptRemote(saved, { overUnsaved: true });
   } else {
@@ -521,46 +781,254 @@ export async function resolvePlanConflict(keep, remote = null) {
   }
 }
 
+// ------------------------------------------------------------ Google sign-in
+
+const GOOGLE_SLOT = 'cadence.google-pending';
+/** Is Continue with Google offered? Only once its owner has switched it on (docs/GOOGLE_SIGN_IN.md). */
+export const googleReady = () => !!CONFIG.googleSignIn && cloudConfigured() && !DEMO;
+const base64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+// Chrome's window for signing in, in the extension; the page itself goes to Google on the website.
+const chromeSignIn = () => typeof chrome !== 'undefined' && !!chrome.identity?.launchWebAuthFlow;
+
 /**
- * Sign out. With `wipe` the plan is removed from this browser, which is final
- * for anything the account does not have yet, so that is saved first; if it
- * cannot be, this stops and says so unless `force` is set.
+ * Continue with Google. `purpose`: 'signin'; 'create' (the box was ticked);
+ * 'link' (add Google to the guest or account signed in here, keeping its ID);
+ * 'prove' (show it is you again, before deleting). PKCE: a secret stays here,
+ * only its hash goes out, and what comes back is useless without the secret.
+ * On the website the page leaves for Google and comes back (googleReturn).
  */
-export async function signOut({ wipe = true, force = false } = {}) {
-  if (wipe && !force && app.cloud?.signedIn && unsaved()) {
+export async function googleGo(purpose, { consented = false } = {}) {
+  if (!googleReady()) throw new Error('Google sign-in is not switched on for this copy of Cadence.');
+  const secret = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret))));
+  const redirectTo = chromeSignIn() ? chrome.identity.getRedirectURL('account') : new URL('/app', location.origin).href;
+  let url;
+  if (purpose === 'link') {
+    if (app.S.account?.mode === 'guest') await syncDown();
+    if (!app.cloud?.signedIn) throw new Error('Cadence cannot reach your week just now. Try again in a moment.');
+    url = await app.cloud.linkUrl({ challenge, redirectTo });
+  } else url = app.cloud.googleUrl({ challenge, redirectTo, hint: purpose === 'prove' ? app.S.account?.email || '' : '' });
+  const pending = { purpose, secret, consented: !!consented, at: Date.now() };
+  if (chromeSignIn()) {
+    const back = await new Promise((resolve, reject) => chrome.identity.launchWebAuthFlow({ url, interactive: true }, (r) => {
+      const err = chrome.runtime.lastError;
+      if (err || !r) reject(new Error('Google sign-in was cancelled. Nothing changed.')); else resolve(r);
+    }));
+    return googleCame(back, pending);
+  }
+  try { sessionStorage.setItem(GOOGLE_SLOT, JSON.stringify(pending)); }
+  catch { throw new Error('This browser would not keep the sign-in going. Try a normal window rather than a private one.'); }
+  location.assign(url);
+  return new Promise(() => {});              // the page is leaving
+}
+
+/** What Google's sign-in came back with: a code, or why not. */
+async function googleCame(address, pending) {
+  const u = new URL(address);
+  const hash = new URLSearchParams(u.hash.replace(/^#/, ''));
+  const get = (k) => u.searchParams.get(k) || hash.get(k) || '';
+  const code = u.searchParams.get('code');
+  if (!code) {
+    const known = { identity_already_exists: 'That Google account already has its own Cadence account. Sign In with Google to use it.',
+      email_exists: 'There is already a Cadence account with that Google email. Sign In to it instead.', manual_linking_disabled: 'Google cannot be added here yet. Use an email instead.' }[get('error_code')];
+    throw new Error(known || (/denied|cancel/i.test(get('error') + get('error_description')) ? 'Google sign-in was cancelled. Nothing changed.' : `Google sign-in did not work. ${get('error_description') || 'Try again.'}`));
+  }
+  if (pending.purpose === 'link' || pending.purpose === 'prove') {
+    const c = newCloud();
+    await c.exchange(code, pending.secret);
+    if (c.user()?.id !== app.S.account?.id) { await c.signOut(); throw new Error('Google signed in to a different Cadence account, so nothing changed.'); }
+    await takeSession(c);
+    if (pending.purpose === 'link' && app.S.account.mode === 'guest') return becomeAccount();
+    return { done: true };
+  }
+  return enter((c) => c.exchange(code, pending.secret), { consented: pending.purpose === 'create' && pending.consented });
+}
+
+/** On the website, before anything else: the address Google came back to
+    (?code= or an error), taken out of the address at once. null otherwise. */
+function googleReturn() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('code') && !q.has('error') && !/(^|[#&])error(_code)?=/.test(location.hash)) return null;
+  let pending = null;
+  try { pending = JSON.parse(sessionStorage.getItem(GOOGLE_SLOT) || 'null'); sessionStorage.removeItem(GOOGLE_SLOT); } catch { pending = null; }
+  const address = location.href;
+  const clean = new URL(location.href);
+  for (const k of ['code', 'error', 'error_code', 'error_description', 'state']) clean.searchParams.delete(k);
+  history.replaceState(history.state, '', clean.pathname + clean.search);
+  return { address, pending };
+}
+
+/** Finishes the sign-in googleReturn found, and puts its outcome where the screens show it. */
+async function finishGoogle({ address, pending }) {
+  const say = (message) => { if (signedIn()) app.linkProblem = message; else app.signin = { step: pending?.purpose === 'create' ? 'create' : 'signin', error: message, errorFor: 'google' }; };
+  if (!pending || Date.now() - pending.at > 10 * MIN) return say('That sign-in took too long, or was started somewhere else. Try again.');
+  try {
+    const r = await googleCame(address, pending);
+    if (pending.purpose === 'prove') { app.view = 'delete'; app.stack = [{ view: 'account' }, { view: 'manage' }]; app.deleting = { step: 'confirm', way: 'google', proved: true, word: '' }; return; }
+    if (pending.purpose === 'link') { app.linkProblem = r.became ? 'Your account is ready. Sign in with Google from now on.' : 'Google is connected.'; return; }
+    app.signin = r.conflict ? { step: 'conflict' } : r.finish ? { step: 'finish' } : app.S.account?.name ? null : { step: 'name' };
+  } catch (e) {
+    if (pending.purpose === 'prove') { app.view = 'delete'; app.stack = [{ view: 'account' }, { view: 'manage' }]; app.deleting = { step: 'confirm', way: 'google', error: `Nothing was deleted. ${e.message}`, errorFor: 'proof' }; return; }
+    say(e.message);
+  }
+}
+
+// --------------------------------------------------------- proving who it is
+
+/** A fresh session for the account signed in here takes over, so the
+    database can see it was signed in to just now. */
+async function takeSession(c) {
+  const old = app.cloud.session;
+  app.cloud.resume(c.session);
+  await persist((st) => { st.cloud.session = c.session; }, { recalc: false, edit: false });
+  if (old?.access_token && old.access_token !== c.session.access_token) createCloud({ url: CONFIG.supabaseUrl, anonKey: CONFIG.supabaseKey, session: old }).signOut().catch(() => {});
+}
+// The other connection must have signed in to this same account.
+async function proven(c) {
+  if (c.user()?.id !== app.S.account?.id) { await c.signOut(); throw new Error('That is a different account.'); }
+  await takeSession(c);
+  return true;
+}
+/** Before deleting: the account's password. */
+export async function proveWithPassword(password) {
+  const c = newCloud();
+  try { await c.signInWithPassword(app.S.account?.email || '', password); }
+  catch (e) { throw new Error(e.code === 'invalid_credentials' ? 'That password is not right.' : e.message); }
+  return proven(c);
+}
+/** Before deleting, with no password: a code to the account's email... */
+export async function sendProofCode() {
+  if (!app.S.account?.email) throw new Error('This account has no email to send a code to.');
+  await app.cloud.sendCode(app.S.account.email, '', { create: false });
+}
+/** ...and the code from it. */
+export async function proveWithCode(code) {
+  const c = newCloud();
+  await c.verify(app.S.account?.email || '', String(code).replace(/\D/g, ''));
+  return proven(c);
+}
+
+// ------------------------------------------------------------------ leaving
+
+/**
+ * Sign out. Never deletes anything anywhere (that is deleteAccount, on its
+ * own screen). An account: what the account does not have yet is saved first,
+ * or the person is told before anything is lost; then this browser forgets
+ * the plan and the chats. A guest or a name-only week: it has no other way
+ * in, so it is set aside here whole (lib/aside.js) and the start screen
+ * offers it back. If that cannot be stored, nothing happens.
+ */
+export async function signOut({ force = false } = {}) {
+  const mode = app.S.account?.mode;
+  if (mode === 'cloud' && !force && app.cloud?.signedIn && unsaved()) {
     const saved = !planConflict() && await pushNow();
     if (!saved || unsaved()) throw Object.assign(new Error('Your latest changes could not be saved to your account.'), { unsaved: true });
   }
+  if (mode === 'guest' || mode === 'local') {
+    if (app.cloud?.signedIn && unsaved() && !planConflict()) await pushNow().catch(() => {});
+    const { loadChats } = await import('../lib/chats.js');
+    await setAside({ why: 'signout', state: await loadState(), chats: loadChats() });
+  }
+  if (mode === 'cloud') await dropAsides(app.S.account.id, 'choice');
+  await forgetHere();
+}
+
+/** This browser forgets the person: the plan, the session (an account's ends;
+    a guest's stays set aside), the Gmail sign-in, the usage ID, the hidden
+    account, a waiting invite, the terms agreement and the chats. */
+async function forgetHere() {
   clearTimeout(pushTimer);
   pushTimer = null;
   await queue(() => {});                  // let a save already under way finish
-  if (app.cloud?.signedIn) await app.cloud.signOut();
-  if (wipe) {
-    const { resetState } = await import('../lib/store.js');
-    app.S = await saveState(await resetState());
-    gmail.drop();                         // the Gmail sign-in held in memory goes too
-    await forgetUsage();                  // and this browser's anonymous usage counts, here and on the server
-    // What else this browser kept for the person: the hidden account the
-    // assistant and calendar links use (deleted on the server after 30 days
-    // without use), an invite not yet used, and the terms agreement.
-    anonymousTokens = null;
-    for (const slot of ['cadence.assistant-session', 'cadence.pending-invite', 'cadence.consented-at']) {
-      try { localStorage.removeItem(slot); } catch { /* nothing stored */ }
-    }
-    // And their chats with the assistant, which only ever lived here.
-    const { clearChats } = await import('../lib/chats.js');
-    clearChats();
-    app.agent = null;
-  } else {
-    await persist((st) => { st.account = { mode: 'none', id: null, email: '', name: '', createdAt: null }; st.cloud.session = null; }, { recalc: false, edit: false });
+  if (app.S.account?.mode === 'cloud' && app.cloud?.signedIn) await app.cloud.signOut();
+  else await app.cloud?.forget();
+  const { resetState } = await import('../lib/store.js');
+  app.S = await saveState(await resetState());
+  gmail.drop();                           // the Gmail sign-in held in memory goes too
+  await forgetUsage();                    // and this browser's anonymous usage counts, here and on the server
+  // What else this browser kept for the person: the hidden account the
+  // assistant and calendar links use (deleted on the server after 30 days
+  // without use), an invite not yet used, and the terms agreement.
+  anonymousTokens = null;
+  for (const slot of ['cadence.assistant-session', 'cadence.pending-invite', 'cadence.consented-at']) {
+    try { localStorage.removeItem(slot); } catch { /* nothing stored */ }
   }
-  app.stack = [];
-  app.view = 'today';
-  app.ob = null;
-  app.signin = null;
+  // And their chats with the assistant, which only ever lived here.
+  const { clearChats } = await import('../lib/chats.js');
+  clearChats();
+  Object.assign(app, { agent: null, entry: null, deleting: null, stack: [], view: 'today', ob: null, signin: null });
   rebuildSync();
   render();
 }
+
+/**
+ * Deletes the account (or the guest's data) signed in here, then everything
+ * this browser holds for it, including what it set aside. Called only from the
+ * deletion screen (views/manage.js) with the word typed; the database checks
+ * the word, and for an account how recently it was signed in to, itself.
+ * Saving is stopped first and the deletion runs in the same queue, so nothing
+ * reaches the account while it goes. If the answer is lost, the account is
+ * asked about before anything is said.
+ */
+export async function deleteAccount(word) {
+  if (word !== 'DELETE') throw new Error('Type DELETE to confirm.');
+  const a = app.S.account || {};
+  if (keepsCopy(a) && a.id) {
+    if (!app.cloud?.signedIn) throw new Error(a.mode === 'guest' ? 'Cadence cannot reach your guest week just now. Try again in a moment.' : 'Sign in again first. Cadence has to reach your account to delete it.');
+    clearTimeout(pushTimer);
+    pushTimer = null;
+    await queue(async () => {
+      try { await app.cloud.deleteAccount(word); }
+      catch (e) {
+        if (e.offline && (await app.cloud.exists()) === false) return;
+        throw Object.assign(e, { again: /sign in again/i.test(e.message) });
+      }
+    });
+  }
+  await dropAsides(a.id);
+  await forgetHere();
+  if (a.mode === 'cloud') forgetHadAccount();
+  app.signin = { step: 'deleted', was: a.mode };
+  render();
+}
+
+// ------------------------------------------------------------ set aside
+
+/** Weeks set aside in this browser (lib/aside.js), for the start screen and Manage account. */
+export const setAsideWeeks = () => asides();
+
+/** Opens a week set aside when its guest (or name-only plan) signed out, as it was. */
+export async function resumeAside(id) {
+  if (signedIn()) throw new Error('Sign out first.');
+  const got = (await asides()).find((x) => x.id === id);
+  if (!got || got.why !== 'signout') throw new Error('That week is no longer in this browser.');
+  app.S = await saveState(normalize(structuredClone(got.state)));
+  if (got.chats?.list) { const { saveChats } = await import('../lib/chats.js'); saveChats(got.chats); }
+  await takeAside(id);
+  if (app.cloud && keepsCopy(app.S.account)) app.cloud.resume(app.S.cloud?.session);
+  keepStorage();
+  rebuildSync();
+  app.signin = null;
+  render();
+  startUsage();
+  syncDown();
+}
+
+/** Adds a week set aside after a "which plan?" choice back into this one (lib/merge.js), and forgets it. Returns what was added. */
+export async function bringBackAside(id) {
+  const got = (await asides()).find((x) => x.id === id);
+  if (!got) throw new Error('That week is no longer in this browser.');
+  const { plan, added } = mergePlans(portable(app.S), portable(normalize(structuredClone(got.state))));
+  await persist((st) => {
+    const next = adopt(st, normalize(plan));
+    for (const k of Object.keys(next)) if (!['account', 'cloud', 'sources', 'gmail', 'settings'].includes(k)) st[k] = next[k];
+  });
+  await takeAside(id);
+  return added;
+}
+
+/** Forgets a week set aside, for good, from this browser. */
+export const removeAside = (id) => takeAside(id);
 
 // ------------------------------------------------------------------ sync
 //
@@ -581,7 +1049,7 @@ const sameMoment = (a, b) => !!a && !!b && +new Date(a) === +new Date(b);
 const unsaved = () => !!app.S.editedAt && !sameMoment(app.S.editedAt, app.S.cloud?.seenAt);
 
 /** True when this device holds changes its account does not have yet. */
-export const hasUnsavedChanges = () => !DEMO && app.S?.account?.mode === 'cloud' && unsaved();
+export const hasUnsavedChanges = () => !DEMO && keepsCopy(app.S?.account) && unsaved();
 
 // Everything that talks to the account's row runs one at a time, in order,
 // and one page at a time: two open pages (two tabs, or a Canvas panel and the
@@ -600,7 +1068,7 @@ const pushNow = (opts = {}) => queue(() => settle({ ...opts, saving: true }));
 let pushTimer = null;
 /** Save to the account shortly after the last change, not on every keystroke. */
 function pushSoon(delay = 1500) {
-  if (DEMO || !app.cloud?.signedIn || planConflict()) return;
+  if (DEMO || !app.cloud || planConflict() || !(app.cloud.signedIn || app.S?.account?.mode === 'guest')) return;
   clearTimeout(pushTimer);
   pushTimer = setTimeout(() => { pushTimer = null; pushNow(); }, delay);
 }
@@ -662,10 +1130,17 @@ async function save({ force = false, expect = null } = {}) {
     It looks again (up to three times) if someone saved in between. `force`
     saves this device's plan over the account's. */
 async function settle({ force = false, saving = false } = {}) {
-  if (DEMO || !app.cloud?.signedIn) return false;
+  if (DEMO || !app.cloud) return false;
   // Decided from the plan as stored, which every page on this device writes
   // to: this page's copy may be older than another page's change.
   app.S = await loadState();
+  if (app.S.account?.mode === 'guest') {
+    if (!app.cloud.signedIn) await ensureGuest();
+    // A guest that gained an email or Google somewhere the answer never came back from.
+    const u = app.cloud.user();
+    if (u && !u.anonymous && u.id === app.S.account.id) await becomeAccount();
+  }
+  if (!app.cloud.signedIn) return false;
   if (!storedAccountIsMine(app.S)) { await followStoredAccount(app.S); return false; }
   if (planConflict() && !force) return false;
   lastLook = Date.now();
@@ -734,7 +1209,7 @@ async function settle({ force = false, saving = false } = {}) {
 }
 
 /** Is the account stored on this device the one this page is signed in to? */
-const storedAccountIsMine = (st) => st.account?.mode === 'cloud' && !!st.account.id && st.account.id === app.cloud?.user()?.id;
+const storedAccountIsMine = (st) => keepsCopy(st.account) && !!st.account.id && st.account.id === app.cloud?.user()?.id;
 
 /**
  * Another open page signed out, or signed in to another account: this page
@@ -743,6 +1218,8 @@ const storedAccountIsMine = (st) => st.account?.mode === 'cloud' && !!st.account
  */
 async function followStoredAccount(stored) {
   if (app.cloud?.signedIn && stored.account?.id !== app.cloud.user()?.id) await app.cloud.forget();
+  // The other page's session, for the account (or guest) it signed in or became.
+  if (app.cloud && keepsCopy(stored.account) && stored.cloud?.session?.refresh_token && stored.cloud.session.refresh_token !== app.cloud.session?.refresh_token) app.cloud.resume(stored.cloud.session);
   app.S = stored;
   rebuildSync();
   render();
@@ -784,6 +1261,8 @@ let anonymousTokens = null;
 /** A token for Cadence's own server functions: the account's when signed in
     with email, otherwise an anonymous one for this browser. */
 export function siteToken() {
+  // A guest's own account, made first if it is not there yet.
+  if (app.S?.account?.mode === 'guest' && app.cloud && !app.cloud.signedIn) return syncDown().then(() => app.cloud.token());
   if (app.cloud?.signedIn) return app.cloud.token();
   anonymousTokens ||= anonymousToken({ url: CONFIG.supabaseUrl, key: CONFIG.supabaseKey });
   return anonymousTokens();
@@ -822,7 +1301,7 @@ function watchSources() {
     devices when it comes back (no more than once every 15 seconds). */
 function watchAccount() {
   const look = () => {
-    if (document.visibilityState !== 'visible' || !app.cloud?.signedIn || planConflict()) return;
+    if (document.visibilityState !== 'visible' || planConflict() || !(app.cloud?.signedIn || app.S?.account?.mode === 'guest')) return;
     if (Date.now() - lastLook > 15000) syncDown();
   };
   document.addEventListener('visibilitychange', () => {
@@ -864,7 +1343,9 @@ export async function persist(mutator, { recalc = true, edit = true } = {}) {
   if (edit) document.dispatchEvent(new Event('cadence:edited'));
   app.S = await update((st) => { mutator(st); if (edit) st.editedAt = new Date().toISOString(); if (recalc) recompute(st); return st; });
   // A student who has just finished setup starts being counted now, not at the next open.
-  if (!usageStarted && app.S.profile?.onboarded && signedIn()) startUsage();
+  // Counted from signing in on, not from the end of setup, so someone who stops
+  // during setup still counts as having used Cadence that day.
+  if (!usageStarted && signedIn()) startUsage();
   else if (usageStarted) noteUsage(app.S, { demo: DEMO });
   updateBadge();
   render();
@@ -888,7 +1369,9 @@ export async function restore(snapshot) {
   // stored, not as this page last saw them.
   app.S = await update((stored) => {
     const next = {
-      ...snapshot, cloud: stored.cloud, gmail: stored.gmail,
+      // Who is signed in belongs to this browser, not to the plan: an Undo made
+      // before a guest became an account must not make it a guest again.
+      ...snapshot, account: stored.account, cloud: stored.cloud, gmail: stored.gmail,
       sources: { ...snapshot.sources, mail: stored.sources?.mail || snapshot.sources?.mail },
       editedAt: new Date().toISOString()
     };

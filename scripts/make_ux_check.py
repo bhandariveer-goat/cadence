@@ -75,11 +75,13 @@ insights_checks = r"""
   r1 := insights(30);
   if (insights(500)->>'days')::int <> 180 or (insights(0)->>'days')::int <> 1 then raise exception 'FAIL insights range is not clamped'; end if;
   if jsonb_array_length(r1->'daily') <> 30 then raise exception 'FAIL insights daily rows: %', jsonb_array_length(r1->'daily'); end if;
-  if (r1->'accounts'->>'total')::int <> (select count(*) from auth.users) or (r1->'accounts'->>'with_email')::int + (r1->'accounts'->>'name_only')::int <> (r1->'accounts'->>'total')::int
-     or r1->'accounts' ? 'email' or r1->'accounts' ? 'id' then raise exception 'FAIL insights accounts are not plain counts: %', r1->'accounts'; end if;
+  if (r1->>'today')::date <> report_day() or (r1->>'first_day')::date <> report_day() - 29 then raise exception 'FAIL insights days are not Pacific calendar days: %', r1->>'today'; end if;
+  -- Every account is in exactly one of the four kinds, and only counts come back.
+  if (r1->'accounts'->>'registered')::int + (r1->'accounts'->>'unfinished')::int + (r1->'accounts'->>'guests')::int + (r1->'accounts'->>'hidden')::int <> (select count(*) from auth.users)
+     or r1->'accounts' ? 'email' or r1->'accounts' ? 'id' then raise exception 'FAIL insights accounts are not plain counts of every account: %', r1->'accounts'; end if;
 
-  insert into usage_events (install_id, day, event) values (u1, current_date - 10, 'active'), (u1, current_date - 9, 'active'), (u2, current_date - 10, 'active'), (u3, current_date, 'active');
-  insert into funnel_counts (name, count) values ('signin:shown', 5) on conflict (day, name) do update set count = funnel_counts.count + 5;
+  insert into usage_events (install_id, day, event) values (u1, report_day() - 10, 'active'), (u1, report_day() - 9, 'active'), (u2, report_day() - 10, 'active'), (u3, report_day(), 'active');
+  insert into funnel_counts (day, name, count) values (report_day(), 'auth:seen', 5), (report_day(), 'signin:shown', 5) on conflict (day, name) do update set count = funnel_counts.count + 5;
   insert into ux_events (install_id, session_id, seq, at, kind, name, screen, value) values
     (ua, sid, 0, now() - interval '1 hour', 'step', 'tour:shown', 'today', null),
     (ua, sid, 1, now() - interval '1 hour', 'step', 'tour:skip', 'today', 2),
@@ -93,41 +95,54 @@ insights_checks = r"""
     (ua, sid, 9, now() - interval '1 hour', 'timing', 'zz-api', 'today', 200),
     (ua, sid, 10, now() - interval '1 hour', 'timing', 'zz-api', 'today', 300),
     (ua, sid, 11, now() - interval '1 hour', 'milestone', 'zz-milestone', null, 120),
-    (ua, sid, 12, now() - interval '1 hour', 'session', 'end', 'today', 180000);
+    (ua, sid, 12, now() - interval '1 hour', 'session', 'end', 'today', 180000),
+    (ua, sid, 13, now() - interval '1 hour', 'session', 'start', null, null),
+    (ua, sid, 14, now() - interval '1 hour', 'step', 'setup:start', 'setup:activities', null),
+    -- An install that arrived with its week set up elsewhere: a timed milestone, and no setup of its own (an older copy's records).
+    (ub, cid, 0, now() - interval '1 hour', 'milestone', 'zz-arrived', null, 600);
   insert into ux_events (install_id, session_id, seq, kind, name, screen)
     select ua, sid, g + case k when 'click' then 1000 when 'dead_click' then 2000 else 3000 end, k,
       case k when 'click' then 'zz-test-click' when 'dead_click' then 'zz-dead' else 'zz-rage' end, 'zz-test-screen'
     from generate_series(1, 600) g, unnest(array['click', 'dead_click', 'rage_click']) k;
   insert into ux_events (install_id, session_id, seq, at, kind, name, screen) values (ub, sid, 0, now() - interval '10 days', 'click', 'zz-stop', 'zz-stop-screen');
   r2 := insights(30);
-
-  select (r2->'overview'->>'installs')::int - (r1->'overview'->>'installs')::int into n; if n <> 3 then raise exception 'FAIL insights installs: %', n; end if;
-  select (r2->'overview'->>'active_today')::int - (r1->'overview'->>'active_today')::int into n; if n <> 1 then raise exception 'FAIL insights active today: %', n; end if;
-  select coalesce((select (e->>'installs')::int from jsonb_array_elements(r2->'retention') e where (e->>'after_days')::int = 1), 0) - coalesce((select (e->>'installs')::int from jsonb_array_elements(r1->'retention') e where (e->>'after_days')::int = 1), 0) into n;
-  if n <> 2 then raise exception 'FAIL insights day 1 installs: %', n; end if;
-  select coalesce((select (e->>'came_back')::int from jsonb_array_elements(r2->'retention') e where (e->>'after_days')::int = 1), 0) - coalesce((select (e->>'came_back')::int from jsonb_array_elements(r1->'retention') e where (e->>'after_days')::int = 1), 0) into n;
-  if n <> 1 then raise exception 'FAIL insights day 1 came back: %', n; end if;
-  select (select (e->>'active')::int from jsonb_array_elements(r2->'daily') e where (e->>'day')::date = current_date) - (select (e->>'active')::int from jsonb_array_elements(r1->'daily') e where (e->>'day')::date = current_date) into n;
-  if n <> 1 then raise exception 'FAIL insights daily today: %', n; end if;
-  select coalesce((select (e->>'times')::int from jsonb_array_elements(r2->'signup') e where e->>'name' = 'signin:shown'), 0) - coalesce((select (e->>'times')::int from jsonb_array_elements(r1->'signup') e where e->>'name' = 'signin:shown'), 0) into n;
-  if n <> 5 then raise exception 'FAIL insights sign-up: %', n; end if;
-  select (select (e->>'installs')::int from jsonb_array_elements(r2->'setup') e where e->>'name' = 'setup:zz-test') into n; if n is distinct from 1 then raise exception 'FAIL insights setup step: %', n; end if;
-  select (r2->'setup_time'->>'finished')::int - (r1->'setup_time'->>'finished')::int into n; if n <> 1 then raise exception 'FAIL insights setup time: %', n; end if;
+  select (r2->'installs'->>'ever')::int - (r1->'installs'->>'ever')::int into n; if n <> 3 then raise exception 'FAIL insights installs: %', n; end if;
+  select (r2->'installs'->>'today')::int - (r1->'installs'->>'today')::int into n; if n <> 1 then raise exception 'FAIL insights active today: %', n; end if;
+  -- Day 1 is over for u1 and u2; u1 came back on it. u3 started today: too new, and not counted as not back.
+  select coalesce((select (e->>'installs')::int from jsonb_array_elements(r2->'retention') e where (e->>'after_days')::int = 1), 0) - coalesce((select (e->>'installs')::int from jsonb_array_elements(r1->'retention') e where (e->>'after_days')::int = 1), 0) into n; if n <> 2 then raise exception 'FAIL insights retention installs: %', n; end if;
+  select coalesce((select (e->>'came_back')::int from jsonb_array_elements(r2->'retention') e where (e->>'after_days')::int = 1), 0) - coalesce((select (e->>'came_back')::int from jsonb_array_elements(r1->'retention') e where (e->>'after_days')::int = 1), 0) into n; if n <> 1 then raise exception 'FAIL insights retention came back: %', n; end if;
+  select coalesce((select (e->>'too_new')::int from jsonb_array_elements(r2->'retention') e where (e->>'after_days')::int = 1), 0) - coalesce((select (e->>'too_new')::int from jsonb_array_elements(r1->'retention') e where (e->>'after_days')::int = 1), 0) into n; if n <> 1 then raise exception 'FAIL insights retention too new: %', n; end if;
+  select (select (e->>'active')::int from jsonb_array_elements(r2->'daily') e where (e->>'day')::date = report_day()) - (select (e->>'active')::int from jsonb_array_elements(r1->'daily') e where (e->>'day')::date = report_day()) into n; if n <> 1 then raise exception 'FAIL insights daily: %', n; end if;
+  select coalesce((select (e->>'browsers')::int from jsonb_array_elements(r2->'signup') e where e->>'name' = 'auth:seen'), 0) - coalesce((select (e->>'browsers')::int from jsonb_array_elements(r1->'signup') e where e->>'name' = 'auth:seen'), 0) into n; if n <> 5 then raise exception 'FAIL insights way in: %', n; end if;
+  select coalesce((select (e->>'times')::int from jsonb_array_elements(r2->'signup_before') e where e->>'name' = 'signin:shown'), 0) - coalesce((select (e->>'times')::int from jsonb_array_elements(r1->'signup_before') e where e->>'name' = 'signin:shown'), 0) into n; if n <> 5 then raise exception 'FAIL insights older sign-up counts: %', n; end if;
+  select (select (e->>'installs')::int from jsonb_array_elements(r2->'setup_steps') e where e->>'name' = 'setup:zz-test') into n; if n is distinct from 1 then raise exception 'FAIL insights setup step: %', n; end if;
+  select ((r2->'setup'->>'finished_here')::int - (r1->'setup'->>'finished_here')::int) * 10 + ((r2->'setup'->>'started')::int - (r1->'setup'->>'started')::int) into n; if n <> 11 then raise exception 'FAIL insights setup finished and started: %', n; end if;
+  select (r2->'setup'->>'arrived')::int - (r1->'setup'->>'arrived')::int into n; if n <> 0 then raise exception 'FAIL insights arrived counts a milestone other than set up: %', n; end if;
   select ((r2->'tour'->>'shown')::int - (r1->'tour'->>'shown')::int) * 10 + ((r2->'tour'->>'skipped')::int - (r1->'tour'->>'skipped')::int) into n; if n <> 11 then raise exception 'FAIL insights tour: %', n; end if;
-  select coalesce((select (e->>'times')::int from jsonb_array_elements(r2->'tour_skips') e where (e->>'stop')::int = 3), 0) - coalesce((select (e->>'times')::int from jsonb_array_elements(r1->'tour_skips') e where (e->>'stop')::int = 3), 0) into n; if n <> 1 then raise exception 'FAIL insights tour stop: %', n; end if;
+  select coalesce((select (e->>'times')::int from jsonb_array_elements(r2->'tour_skips') e where (e->>'stop')::int = 3), 0) - coalesce((select (e->>'times')::int from jsonb_array_elements(r1->'tour_skips') e where (e->>'stop')::int = 3), 0) into n; if n <> 1 then raise exception 'FAIL insights tour skips: %', n; end if;
   select (e->>'total_minutes')::numeric from jsonb_array_elements(r2->'screens') e where e->>'screen' = 'zz-test-screen' into m; if m is distinct from 4.0 then raise exception 'FAIL insights screen minutes: %', m; end if;
   select (e->>'median_stay_seconds')::numeric from jsonb_array_elements(r2->'screens') e where e->>'screen' = 'zz-test-screen' into m; if m is distinct from 120 then raise exception 'FAIL insights screen stay: %', m; end if;
   select (e->>'presses')::int from jsonb_array_elements(r2->'most_pressed') e where e->>'control' = 'zz-test-click' into n; if n is distinct from 600 then raise exception 'FAIL insights most pressed: %', n; end if;
   select (e->>'presses')::int from jsonb_array_elements(r2->'dead_clicks') e where e->>'pressed_on' = 'zz-dead' into n; if n is distinct from 600 then raise exception 'FAIL insights dead clicks: %', n; end if;
   select (e->>'bursts')::int from jsonb_array_elements(r2->'rage_clicks') e where e->>'control' = 'zz-rage' into n; if n is distinct from 600 then raise exception 'FAIL insights rage clicks: %', n; end if;
   select (e->>'in_first_5_minutes')::int from jsonb_array_elements(r2->'errors') e where e->>'error' = 'zz-error:file.js:1' into n; if n is distinct from 2 then raise exception 'FAIL insights early errors: %', n; end if;
-  select ((r2->'early_errors'->>'new_installs')::int - (r1->'early_errors'->>'new_installs')::int) * 10 + ((r2->'early_errors'->>'with_error')::int - (r1->'early_errors'->>'with_error')::int) into n; if n <> 21 then raise exception 'FAIL insights early error rate (two new installs, one with an error): %', n; end if;
-  select (e->>'median_ms')::numeric from jsonb_array_elements(r2->'speed') e where e->>'what' = 'zz-api' into m; if m is distinct from 200 then raise exception 'FAIL insights speed: %', m; end if;
+  select (e->>'median_ms')::numeric * 1000 + (e->>'p90_ms')::numeric from jsonb_array_elements(r2->'speed') e where e->>'what' = 'zz-api' into m; if m is distinct from 200280 then raise exception 'FAIL insights speed and P90: %', m; end if;
   select (e->>'median_minutes')::numeric from jsonb_array_elements(r2->'value') e where e->>'milestone' = 'zz-milestone' into m; if m is distinct from 2.0 then raise exception 'FAIL insights value: %', m; end if;
+  if exists (select 1 from jsonb_array_elements(r2->'value') e where e->>'milestone' = 'zz-arrived') then raise exception 'FAIL insights counts a win for an install that arrived set up'; end if;
   select (r2->'visits'->>'visits')::int - (r1->'visits'->>'visits')::int into n; if n <> 1 then raise exception 'FAIL insights visits: %', n; end if;
+  -- An install with a visit today is always active today: record_events marks it.
+  perform set_config('request.jwt.claims', '', true);
+  perform record_events(u2, sid, '[{"q": 0, "k": "session", "n": "start"}]'::jsonb);
+  if not exists (select 1 from usage_events where install_id = u2 and day = report_day() and event = 'active') then raise exception 'FAIL a visit starting does not count the install active that day'; end if;
+  -- A count names its day: yesterday is taken, a day further back is today.
+  perform record_usage(u3, 'onboarded', report_day() - 1);
+  perform record_usage(u1, 'onboarded', report_day() - 5);
+  if not exists (select 1 from usage_events where install_id = u3 and event = 'onboarded' and day = report_day() - 1)
+     or not exists (select 1 from usage_events where install_id = u1 and event = 'onboarded' and day = report_day()) then raise exception 'FAIL record_usage takes a day other than today or yesterday'; end if;
+  perform set_config('request.jwt.claims', json_build_object('sub', oid)::text, true);
   select (e->>'installs')::int from jsonb_array_elements(r2->'stops') e where e->>'last_screen' = 'zz-stop-screen' and e->>'last_thing' = 'click:zz-stop' into n; if n is distinct from 1 then raise exception 'FAIL insights stops: %', n; end if;
   -- Nothing a person typed or a row of one browser comes back: only these keys.
-  if (select array_agg(k order by k collate "C") from jsonb_object_keys(r2) k) <> array['daily','days','dead_clicks','early_errors','errors','least_pressed','most_pressed','overview','rage_clicks','retention','screens','setup','setup_time','signup','speed','stops','tour','tour_skips','value','visits'] then
+  if (select array_agg(k order by k collate "C") from jsonb_object_keys(r2) k) <> array['accounts','daily','days','dead_clicks','early_errors','errors','first_day','installs','least_pressed','most_pressed','pacific_from','rage_clicks','retention','screens','setup','setup_steps','signup','signup_before','speed','stops','time_zone','today','tour','tour_skips','value','visits'] then
     raise exception 'FAIL insights keys: %', (select string_agg(k, ',' order by k collate "C") from jsonb_object_keys(r2) k);
   end if;
   if r2::text like '%' || ua::text || '%' or r2::text like '%' || ub::text || '%' or r2::text like '%' || u1::text || '%' then raise exception 'FAIL insights returned a random ID'; end if;

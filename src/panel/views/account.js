@@ -6,7 +6,8 @@
 // due (lib/daymodel.js). What is here is only what Cadence cannot know without
 // being told: when school runs and roughly when you sleep.
 
-import { app, persist, push, back, render, insideCanvas, DEMO, signOut, syncDown, STANDALONE, undoTo, forgetHadAccount } from '../core.js';
+import { app, persist, push, back, render, insideCanvas, DEMO, signOut, syncDown, STANDALONE, undoTo } from '../core.js';
+import { openUpgrade } from './signin.js';
 import { readICS, icsNotes } from '../../lib/calendar.js';
 import { parseCanvasFeed, looksLikeCanvasIcs } from '../../lib/sources/canvasFeed.js';
 import { exportChats } from '../../lib/chats.js';
@@ -51,22 +52,26 @@ export function viewAccount() {
       <span class="ic">${svg(icon, 18)}</span>
       <div class="grow"><div class="t">${title}</div><div class="m">${sub}</div></div>${right}</div>`;
 
+  const guest = a.mode === 'guest';
   return `
     <button class="back" data-act="back">${svg(I.left, 16)} Go back</button>
     <section class="profile">
-      ${avatar({ name: a.name || S.profile.name || 'You' }, 56)}
-      <div class="grow"><h1>${esc(a.name || S.profile.name || 'You')}</h1>
+      ${avatar({ name: a.name || S.profile.name || (guest ? 'Guest' : 'You') }, 56)}
+      <div class="grow"><h1>${esc(a.name || S.profile.name || (guest ? 'Guest' : 'You'))}</h1>
         <p class="text-2 small">${accountLine(S)}</p></div>
+      ${DEMO ? '' : '<button class="btn soft small" data-act="account-signout">Sign Out</button>'}
     </section>
 
-    ${DEMO ? '' : a.mode === 'local' && cloudConfigured() ? `<div class="card soft">
-      <div class="card-title">Use the same week everywhere</div>
-      <div class="card-sub">Right now your plan lives in this browser only. Add an email and the Chrome extension and the website stay in step.</div>
-      <button class="btn primary small mt3" data-act="account-add-email">Add an email</button></div>` : ''}
+    ${DEMO ? '' : (guest || a.mode === 'local') && cloudConfigured() ? `<div class="card soft">
+      <div class="card-title">${guest ? 'You are using Cadence as a guest' : 'Your week is only in this browser'}</div>
+      <div class="card-sub">${guest ? 'Your week is saved, but only this browser can open it. Create an account to open it on your phone and other computers, and to use Crew.'
+        : 'Create an account to save it, and to open it on your phone and other computers.'}</div>
+      <div class="row gap2 mt3"><button class="btn primary small" data-act="account-create">Create an Account</button>
+        <button class="btn ghost small" data-act="account-signin-instead">I have an account</button></div></div>` : ''}
     ${!DEMO && a.mode === 'cloud' && app.cloud && !app.cloud.signedIn ? `<div class="card warm">
       <div class="card-title">You have been signed out on this device</div>
       <div class="card-sub">Your plan is still here, but changes are not being saved to your account. Sign in again with ${esc(a.email || 'your email')} to pick up where you left off.</div>
-      <button class="btn primary small mt3" data-act="account-add-email">Sign in again</button></div>`
+      <button class="btn primary small mt3" data-act="account-signin-again">Sign in again</button></div>`
     : S.cloud?.error ? `<div class="card warm small" role="status">Your latest changes are saved on this device but have not reached your account. ${esc(S.cloud.error)} <button class="link" data-act="account-sync">Try again</button></div>` : ''}
 
     ${teacher ? '' : `
@@ -107,12 +112,7 @@ export function viewAccount() {
 
     ${DEMO ? '' : `<div class="section-head"><h2>Account</h2></div>
     <div class="card flush">
-      ${a.mode === 'cloud' && app.cloud?.signedIn ? row('account-password', I.lock, 'Password', 'Set or change the password you sign in with') : ''}
-      ${row('account-export', I.file, 'Download my data', 'Your plan and your chats with the assistant, as a file you can keep or read')}
-      ${row('account-signout', I.left, 'Sign out', a.mode === 'cloud' ? 'Your plan stays saved to your account; chats here are deleted' : 'Removes your plan and chats from this browser')}
-    </div>
-    <div class="card flush danger-zone">
-      ${row('account-delete', I.x, a.mode === 'cloud' ? 'Delete account' : 'Delete my data', a.mode === 'cloud' ? 'Erases your account and everything saved to it' : 'Erases everything Cadence holds in this browser', svg(I.right, 16), 'danger')}
+      ${row('manage-open', I.settings, 'Manage account', a.mode === 'cloud' ? 'Email, password and Google, a copy of your data, and deleting your account' : 'A copy of your data, weeks set aside, and deleting it')}
     </div>`}
 
     <p class="page-foot">
@@ -162,6 +162,7 @@ function accountLine(S) {
   const a = S.account || {};
   if (DEMO) return 'Demo account with sample data';
   if (a.mode === 'cloud') return `${esc(a.email)}${S.cloud?.pushedAt ? ` · saved ${ago(S.cloud.pushedAt)}` : ''}`;
+  if (a.mode === 'guest') return S.cloud?.pushedAt ? `Guest · saved ${ago(S.cloud.pushedAt)}` : 'Guest · saved in this browser';
   return 'This browser only';
 }
 
@@ -169,6 +170,7 @@ function accountLine(S) {
 function assistantLine(S) {
   if (aiAvailable(S.settings)) return 'Using your own Anthropic key';
   if (S.account?.mode === 'cloud') return 'Included with your account';
+  if (S.account?.mode === 'guest') return 'Included, with a smaller daily limit than an account';
   return 'Understands plain sentences. Add a key or sign in with email for the full assistant.';
 }
 
@@ -361,31 +363,36 @@ async function aiSheet() {
 
 // ----------------------------------------------------------------- leaving
 
-/** Signs out after saying what that means: with an account, the plan stays
-    saved and this browser forgets it (and the chats, which are only here);
-    without one, signing out erases everything. If the latest changes have not
-    reached the account, it asks once more before they are lost. */
+/** Signs out, after saying what that means. Nothing is ever deleted from an
+    account by this: an account's plan stays in the account, and a guest's or
+    a name-only week is set aside in this browser for the start screen to offer
+    back (core.js signOut). If the latest changes have not reached the account,
+    it asks once more before they are lost. Deleting is elsewhere, on a screen
+    of its own (views/manage.js). */
 async function signOutFlow() {
-  const cloud = app.S.account?.mode === 'cloud';
-  const res = await sheet(`<h2>${cloud ? `Sign out of ${esc(app.S.account.email || 'your account')}?` : 'Sign out and erase this plan?'}</h2>
-    <p class="lead">${cloud
-      ? 'Your plan stays saved to your account. This browser forgets it until you sign back in. Your chats with the assistant are only in this browser, so signing out deletes them.'
-      : 'This account only exists in this browser, so signing out erases the plan, activities, check-ins and chats stored here. There is no copy to sign back in to.'}</p>
+  const mode = app.S.account?.mode;
+  const lead = mode === 'cloud'
+    ? 'Your plan stays saved to your account, and nothing is deleted from it. This browser forgets it until you sign back in. Your chats with the assistant are only in this browser, so signing out removes them here.'
+    : mode === 'guest'
+      ? 'Nothing is deleted. Your week stays saved and set aside in this browser, and the start screen offers it back. Only this browser can open it: to open it anywhere else, create an account first.'
+      : 'Nothing is deleted. Your week is set aside in this browser, and the start screen offers it back. It is not saved anywhere else.';
+  const res = await sheet(`<h2>${mode === 'cloud' ? `Sign out of ${esc(app.S.account.email || 'your account')}?` : 'Sign out?'}</h2>
+    <p class="lead">${lead}</p>
     <div class="actions"><button class="btn soft" value="cancel">Stay signed in</button>
-      <button class="btn ${cloud ? 'primary' : 'danger-solid'}" name="op" value="out">${cloud ? 'Sign out' : 'Sign out and erase'}</button></div>`);
+      <button class="btn primary" name="op" value="out">Sign Out</button></div>`);
   if (res?.get('op') !== 'out') return;
   try {
-    await signOut({ wipe: true });
+    await signOut();
   } catch (e) {
-    if (!e.unsaved) return toast(e.message);
-    // The account does not have the latest changes, and signing out erases
+    if (!e.unsaved) return toast(`You are still signed in. ${e.message}`);
+    // The account does not have the latest changes, and signing out removes
     // this browser's copy. Say so before anything is lost.
     const again = await sheet(`<h2>Your latest changes are not saved yet</h2>
-      <p class="lead">Cadence could not save your most recent changes to your account, so right now they exist only in this browser. Signing out erases them.</p>
-      <div class="actions"><button class="btn soft" value="cancel">Stay signed in</button>
-        <button class="btn danger-solid" name="op" value="out">Sign out and lose them</button></div>`);
+      <p class="lead">Cadence could not save your most recent changes to your account, so right now they exist only in this browser. Signing out now loses them.</p>
+      <div class="actions"><button class="btn primary" value="cancel">Stay signed in</button>
+        <button class="btn soft" name="op" value="out">Sign out and lose them</button></div>`);
     if (again?.get('op') !== 'out') return;
-    await signOut({ wipe: true, force: true });
+    await signOut({ force: true });
   }
   toast('Signed out');
 }
@@ -433,37 +440,12 @@ async function passwordSheet() {
   toast('Nothing was changed. Open Password again to get a new code.');
 }
 
-/** Deletes the account, or this browser's plan if there is no account, after
-    naming exactly what goes. The account is deleted on the server first, and
-    nothing is wiped here unless that worked. */
-async function deleteFlow() {
-  const cloud = app.S.account?.mode === 'cloud';
-  // Named, with what goes and that it is final. The way out has focus when
-  // it opens, so Enter on a slip of the hand keeps everything.
-  const res = await sheet(`<h2>${cloud ? `Delete the account for ${esc(app.S.account.email || 'this email')}?` : 'Delete your plan in this browser?'}</h2>
-    <p class="lead">${cloud
-      ? 'This permanently erases the saved plan, your check-ins, and anything shared with partners or clubs. It cannot be undone.'
-      : 'This permanently erases every assignment, activity and check-in Cadence holds here. There is no other copy. It cannot be undone.'}</p>
-    <div class="actions"><button class="btn soft" value="cancel">Keep my data</button><button class="btn danger-solid" name="op" value="delete">${cloud ? 'Delete account' : 'Delete my data'}</button></div>`);
-  if (res?.get('op') !== 'delete') return;
-  if (cloud) {
-    // The account itself can only be erased while signed in to it. Wiping
-    // this browser and saying "Deleted" would leave the account in place.
-    if (!app.cloud?.signedIn) return toast('Sign in again first. Cadence has to reach your account to delete it.');
-    try { await app.cloud.rest('rpc/delete_my_account', { method: 'POST', body: {} }); }
-    catch (e) { return toast(`Nothing was deleted. ${e.message} Try again in a moment.`); }
-  }
-  await signOut({ wipe: true, force: true });
-  if (cloud) forgetHadAccount();
-  toast('Deleted');
-}
-
 /**
  * Everything in the plan, as a JSON file: assignments, activities, check-ins,
  * memory, settings. The same copy that is saved to an account, so keys and
  * tokens for other services are left out.
  */
-function exportData() {
+export function exportData() {
   const data = { exportedFrom: 'Cadence', exportedAt: new Date().toISOString(), plan: portable(app.S), assistantChats: exportChats() };
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
   const a = document.createElement('a');
@@ -474,15 +456,6 @@ function exportData() {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
   toast('Your data is downloading');
-}
-
-/** Opens the sign-in screen to attach an email to the plan that is here. */
-function addEmail() {
-  // Keep the plan on this device and attach it to an email account. The
-  // account that is here stays signed in until the new sign-in succeeds, so
-  // backing out, or a code that fails, leaves everything as it was.
-  app.signin = { step: 'start', name: app.S.account?.name || '', email: app.S.account?.email || '', upgrading: true };
-  render();
 }
 
 // Buttons on the Account screen and its sheets, by data-act.
@@ -498,8 +471,11 @@ export const actions = {
   'account-export': () => exportData(),
   'account-signout': () => signOutFlow(),
   'account-password': () => passwordSheet(),
-  'account-delete': () => deleteFlow(),
-  'account-add-email': () => addEmail(),
+  // Create an Account (or Sign In) from a guest's or a name-only week: it comes along.
+  'account-create': () => openUpgrade('create'),
+  'account-add-email': () => openUpgrade('create'),
+  'account-signin-instead': () => openUpgrade('signin'),
+  'account-signin-again': () => openUpgrade('signin'),
   'account-sync': () => syncDown().then(() => toast(app.S.cloud?.error ? 'Still not reaching your account. Check your connection and try again.' : 'Saved to your account')),
   role: () => {
     const next = app.S.settings.role === 'teacher' ? 'student' : 'teacher';

@@ -1,10 +1,12 @@
-// First run, after signing in: what you do outside class, and when is school.
+// First run, after signing in: what you do outside class, Canvas, and when is
+// school.
 //
-// The first screen also offers the "Connect your calendars" dialog
-// (src/panel/setup.js), at the bottom: Canvas for what is due, and Google,
-// Outlook or iCloud for when you are busy. It is offered rather than put first:
-// asking for every calendar the moment someone signs up is a lot to ask, and
-// after picking their activities they have already seen what Cadence is for.
+// Canvas has a screen of its own, second, because a plan with no homework in
+// it shows a new student very little. It opens the "Connect your calendars"
+// dialog (src/panel/setup.js) at its Canvas row, and can be skipped. It comes
+// after the activities, when they have already seen what Cadence is for. Inside
+// Canvas the assignments come in on their own, so that screen is left out and
+// the other calendars are offered under the activities instead.
 //
 // It used to be five, and two of them asked when you like to work and how much
 // a night. Nobody knows the answer to either, and the answers made every
@@ -12,7 +14,7 @@
 // from the calendar now (lib/daymodel.js), so the questions are gone.
 
 import { app, persist, render, insideCanvas, syncCanvas, loadCrew } from '../core.js';
-import { svg, I, esc, KIND_ICON, daysLabel, range, activityColor, listJoin } from '../ui.js';
+import { svg, I, esc, KIND_ICON, daysLabel, range, activityColor, listJoin, plural } from '../ui.js';
 import { open as openSetup } from '../setup.js';
 import { scheduleLabel } from './parts.js';
 import { presetCommitment } from './commitments.js';
@@ -30,14 +32,19 @@ const TILES = [
   { kind: 'wellness', label: 'Health and fitness', sub: 'Workouts, running', title: 'Workout' }
 ];
 
-/** The answers given so far in onboarding, kept until it is finished. */
+/** The answers given so far in onboarding, kept until it is finished. Whether
+    it has a Canvas screen is settled at the start, so connecting Canvas half
+    way through does not move the screens about. */
 function draft() {
-  app.ob ||= { step: 0, picks: [], said: '' };
+  app.ob ||= { step: 0, picks: [], said: '', canvas: !insideCanvas && !canvasOn() };
   return app.ob;
 }
 
+// A Canvas link is connected and working.
+const canvasOn = () => { const c = app.S.sources?.canvasFeed; return !!(c?.enabled && c.url && !c.error); };
+
 /** The screens, in order. */
-const steps = () => ['activities', 'school'];
+const steps = () => (draft().canvas ? ['activities', 'canvas', 'school'] : ['activities', 'school']);
 // The screen being shown.
 const stepName = () => steps()[Math.min(draft().step, steps().length - 1)];
 /** Which setup screen is showing, by its code name (for the usage data, src/panel/insight.js). */
@@ -67,10 +74,12 @@ export function viewOnboarding() {
         <span class="kind-ic">${svg(KIND_ICON[t.kind])}</span><div><b>${t.label}</b><small>${t.sub}</small></div></button>`).join('')}</div>
       <label class="field mt4"><span>Or say it in your own words</span>
         <textarea data-ob-said rows="2" placeholder="Robotics Monday and Wednesday 3:45 to 5:30">${esc(o.said)}</textarea></label>
-      ${calendarsRow()}
+      ${o.canvas ? '' : calendarsRow()}
       ${foot(o.picks.length || o.said.trim() ? 'Add these to my week' : 'Skip for now', o.step > 0)}
     </div>`;
   }
+
+  if (name === 'canvas') return canvasScreen();
 
   const sc = S.school;
   return `<div class="ob">
@@ -99,17 +108,34 @@ export function viewOnboarding() {
   </div>`;
 }
 
+/** The Canvas screen: why to connect it, the button that opens the dialog at
+    its Canvas row, and once it is connected, how much came in. */
+function canvasScreen() {
+  const on = canvasOn();
+  const due = (app.S.sources?.canvasFeed?.assignments || []).filter((a) => a.due && +new Date(a.due) > Date.now()).length;
+  return `<div class="ob">
+    <h1>${on ? 'Canvas is connected' : 'Bring in your homework from Canvas'}</h1>
+    <p class="lead">${on
+      ? `${due ? `${plural(due, 'assignment')} came in, and Cadence is planning the time to do ${due === 1 ? 'it' : 'them'}.` : 'Nothing is due in Canvas right now.'} New ones arrive on their own.`
+      : 'Copy one link from Canvas and every due date comes in. Cadence then plans when to do each one, and new assignments arrive on their own.'}</p>
+    ${on ? '' : `<div class="mb3"><button class="btn primary large" data-act="ob-canvas">${svg(I.canvas, 18)} Connect Canvas</button></div>
+    <p class="hint">Cadence shows you where the link is. It can read your due dates, not change anything in Canvas.</p>`}
+    ${calendarsRow()}
+    ${foot(on ? 'Next' : 'Skip for now', true, on ? 'primary' : 'soft')}
+  </div>`;
+}
+
 // The calendars the setup dialog connects, by the names a student knows them by.
 const LINKS = { canvasFeed: 'Canvas', googleFeed: 'Google Calendar', outlookFeed: 'Outlook', icloudFeed: 'iCloud' };
 
-/** The offer under the activities: connect calendars now, if the student
-    would like to. Once one is connected it says which, and opens the same
+/** The offer of the other calendars, under Canvas (or, inside Canvas, under
+    the activities). Once one is connected it says which, and opens the same
     dialog to change them. */
 function calendarsRow() {
   const on = Object.keys(LINKS).filter((id) => app.S.sources?.[id]?.enabled).map((id) => LINKS[id]);
   return `<div class="ob-alt">
     <p>${on.length ? `Connected: ${esc(listJoin(on))}.`
-      : 'Or connect your calendars: Canvas for what is due, and Google, Outlook or iCloud for when you are busy.'}</p>
+      : 'You can also connect Google Calendar, Outlook or iCloud, so Cadence knows when you are busy.'}</p>
     <button class="btn soft" data-act="ob-calendars">${on.length ? 'Change calendars' : 'Connect calendars'}</button>
   </div>`;
 }
@@ -151,6 +177,13 @@ async function next() {
     document.getElementById('view').scrollTop = 0;
     return render();
   }
+  if (name === 'canvas') {
+    // How the Canvas screen was left: connected, or skipped.
+    step(canvasOn() ? 'setup:canvas:connected' : 'setup:canvas:skip');
+    o.step += 1;
+    document.getElementById('view').scrollTop = 0;
+    return render();
+  }
   return finish();
 }
 
@@ -164,6 +197,7 @@ export const actions = {
     if (btn) btn.textContent = o.picks.length || o.said.trim() ? 'Add these to my week' : 'Skip for now';
   },
   'ob-next': () => next(),
+  'ob-canvas': () => openSetup({ from: 'onboarding', focus: 'canvasFeed' }),
   'ob-calendars': () => openSetup({ from: 'onboarding' }),
   'ob-back': () => { step('setup:back'); const o = draft(); o.step = Math.max(0, o.step - 1); render(); }
 };

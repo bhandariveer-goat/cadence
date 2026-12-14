@@ -1217,3 +1217,55 @@ dialog.setup .lead { margin-top: var(--s2); color: var(--text-2); font-size: var
   .ix-row { grid-template-columns: minmax(0, 1fr) minmax(0, 7rem); row-gap: var(--s1); }
   .ix-label { grid-column: 1 / -1; }
 }
+
+/* ------------------------------------------------- accounts: in and out */
+
+.profile > .btn { flex: none; }
+.signin > .back { margin-bottom: var(--s4); }
+.signin .consent { margin-top: var(--s2); }
+.signin-choices > .hint { margin: 0 0 var(--s2); }
+.google-btn { margin-bottom: var(--s2); }
+
+/* Manage account: deleting is the last thing on the page, and the quietest. */
+.delete-zone { margin-top: var(--s12); padding-top: var(--s4); border-top: 1px solid var(--line); }
+.delete-zone h2 { color: var(--text-2); font-size: var(--t-sm); font-weight: 600; }
+.delete-zone p { max-width: 60ch; margin: var(--s1) 0 var(--s2); color: var(--text-2); font-size: var(--t-sm); }
+.link.quiet-danger { color: var(--red); font-size: var(--t-sm); }
+
+/* The deletion screen, a page of its own. */
+.leaving { max-width: 560px; }
+.leaving h1 { margin-top: var(--s2); font-size: var(--t-h1); font-weight: var(--display-weight); line-height: 1.2; letter-spacing: var(--display-track); }
+.leaving .lead { margin: var(--s2) 0 var(--s6); color: var(--text-2); }
+.leaving h2 { margin: var(--s6) 0 var(--s2); font-size: var(--t-h4); font-weight: 600; }
+.leaving ul { margin: 0; padding-left: 1.2em; color: var(--text-2); font-size: var(--t-sm); }
+.leaving li + li { margin-top: var(--s1); }
+.leaving-actions { display: flex; flex-wrap: wrap; gap: var(--s3); margin-top: var(--s8); }
+
+/* "Want to save your progress?": a corner, not a wall. */
+.save-prompt { position: fixed; right: var(--s4); bottom: calc(72px + env(safe-area-inset-bottom)); z-index: var(--z-pop); width: min(360px, calc(100vw - var(--s8))); padding: var(--s4); border: 1px solid var(--line-strong); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-2); }
+.save-prompt h2 { font-size: var(--t-body); font-weight: 600; }
+.save-prompt p { margin: var(--s1) 0 var(--s3); color: var(--text-2); font-size: var(--t-sm); }
+@media (min-width: 768px) { .save-prompt { bottom: var(--s6); } }
+
+/* ------------------------------------------------------- beside sign-up
+   One planned week (views/startArt.js). */
+
+.start-art { margin: 0; padding: var(--s6); border: 1px solid var(--line); border-radius: var(--r-xl); background: var(--surface-2); }
+.start-art figcaption { margin-bottom: var(--s4); color: var(--text-2); font-size: var(--t-sm); }
+.start-art figcaption b { color: var(--text); }
+.start-art ol { margin: 0; padding: 0; list-style: none; }
+.start-art > ol > li + li { margin-top: var(--s3); padding-top: var(--s3); border-top: 1px solid var(--line); }
+.start-art h2 { margin: 0 0 var(--s1); font-size: var(--t-sm); font-weight: 600; }
+.start-art li li { display: grid; grid-template-columns: 4rem minmax(0, 1fr) auto; gap: var(--s2); align-items: baseline; padding: 2px 0; font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
+.start-art .sa-time, .start-art .sa-len { color: var(--text-2); }
+.start-art .sa-what { display: flex; align-items: baseline; gap: var(--s2); overflow-wrap: anywhere; }
+.start-art .sa-what::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--c); }
+.start-art .btn { margin-top: var(--s4); }
+/* On the start screen the week sits below the three ways in, and beside them on a wide screen. */
+.signin.start > .start-art { margin-top: var(--s8); }
+@media (min-width: 1024px) {
+  .signin.start { display: grid; grid-template-columns: 400px minmax(0, 400px); column-gap: var(--s12); max-width: 880px; }
+  .signin.start > * { grid-column: 1; }
+  .signin.start > .start-art { grid-column: 2; grid-row: 1 / span 12; align-self: start; margin-top: 0; }
+}
+

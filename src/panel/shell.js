@@ -50,6 +50,8 @@ export function mountShell(root = document.getElementById('root')) {
     </div>
   </div>
 
+  <section id="save-prompt" class="save-prompt" aria-labelledby="save-prompt-title" hidden></section>
+
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <dialog id="sheet" class="sheet" aria-modal="true">

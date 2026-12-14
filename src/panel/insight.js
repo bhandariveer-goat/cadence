@@ -2,9 +2,11 @@
 // decides whether anything is kept and sends it). Everything here is a name
 // from Cadence's own code, a number, or both:
 //
-//   screen      which screen was open, and for how long it was being used.
-//               A screen left alone for a minute stops counting, and so does
-//               one in a tab that is not showing.
+//   screen      one stay on a screen: one continuous period while the page
+//               is showing, and how long of it was used. It ends when another
+//               screen opens or the page is hidden or closed. A sheet over a
+//               screen is its own stay, and the screen's goes on after it. A
+//               screen left alone for a minute stops counting.
 //   click       a control was pressed: its data-act name (the same name the
 //               app runs it by), or for anything else its kind and code name
 //               ("field:email", "link:privacy"). Never what is written on
@@ -17,18 +19,22 @@
 //               Cadence's code, never its message.
 //   timing      how long the app took to open, and how long Cadence's own
 //               requests took (its server and its database), by name.
-//   session     a visit starting, and how long it was used when it ends.
+//   session     a visit starting, and how long it has been used so far, each
+//               time the page is hidden or closed (the last is its length). A
+//               visit is one opening of the app; coming back to it after half
+//               an hour without use starts a new one.
 //
 // Nothing about email is ever recorded: a control whose name mentions mail is
 // skipped. Nothing at all happens in the demo or in the homepage's frame. The
 // sign-up screen's own steps go through countStep(), with no ID.
 
-import { track, flush, detailAllowed, countStep, NAME } from '../lib/metrics.js';
+import { track, flush, flushAll, newVisit, setupClock, reportDay, detailAllowed, countFunnel, NAME } from '../lib/metrics.js';
 import { CONFIG } from '../config.js';
 
 const IDLE = 60 * 1000;          // a screen left alone this long stops counting
 const LONGEST = 4 * 60 * 60 * 1000;
 const RAGE = { presses: 3, within: 1000 };
+const VISIT_GAP = 30 * 60 * 1000;  // this long without use, and coming back is a new visit
 const EVERY = 20 * 1000;         // how often what is waiting is sent
 const MAX_ERRORS = 20;           // per visit
 // Names never recorded: Gmail and the events found in email (gmail-connect,
@@ -49,13 +55,16 @@ let lastInput = 0;           // the last press or key
 let spent = 0;               // time used on this screen so far
 let used = 0;                // time used in this visit so far
 let visitStarted = false;
+let lastUse = Date.now();    // wall-clock time of the last press or key (performance.now() stops while a computer sleeps)
+let usedSent = 0;            // the visit's length last recorded
+let paused = null;           // the screen under an open sheet: {screen, spent}
 let opened = 0;              // performance.now() when the app itself was first drawn
 let openSent = false;
-let setupT0 = 0;
 let setupStarted = false;
-let wasSignin = false;
 let errors = 0;
-let rage = { el: null, t: 0, n: 0 };
+let presses = [];            // recent presses, for three on one control within a second
+let day = '';                // the reporting day of the last use, to count a new day's use
+let onNewDay = () => {};
 
 /** A name in the shape the server accepts: lower case, code characters only. */
 export function codeName(s) {
@@ -84,10 +93,35 @@ function credit(now = performance.now()) {
   mark = now;
 }
 
-/** A press or a key: the time up to it is added first, so a long pause before it is not counted as use. */
+/** A press or a key: the time up to it is added first, so a long pause before
+    it is not counted as use. Coming back after half an hour is a new visit,
+    and the first use on a new day counts that day. */
 function touch() {
   credit();
   lastInput = performance.now();
+  const now = Date.now();
+  if (visitStarted && now - lastUse > VISIT_GAP) startVisit();
+  lastUse = now;
+  const today = reportDay();
+  if (today !== day) { day = today; onNewDay(); }
+}
+
+/** The visit so far: how long it was used, kept whenever it grew (the last one is its length). */
+function noteVisitLength() {
+  if (!visitStarted || used - usedSent < 1000) return;
+  usedSent = used;
+  keep('session', 'end', { value: Math.min(used, LONGEST) });
+}
+
+/** Ends the visit there was (what it left waiting keeps its own ID) and starts another. */
+function startVisit() {
+  leave();
+  noteVisitLength();
+  newVisit();
+  used = 0;
+  usedSent = 0;
+  visitStarted = true;
+  track('session', 'start');
 }
 
 /** Closes the current screen's stay, recording how long it was used. Never
@@ -96,6 +130,11 @@ function leave() {
   credit();
   if (screen && !screen.startsWith('signin') && spent >= 500) keep('screen', screen, { value: Math.min(spent, LONGEST) });
   spent = 0;
+}
+// The stay of the screen under a sheet, when the sheet closes onto another screen.
+function leavePaused() {
+  if (paused && !paused.screen.startsWith('signin') && paused.spent >= 500) track('screen', paused.screen, { screen: paused.screen, value: Math.min(paused.spent, LONGEST) });
+  paused = null;
 }
 
 /**
@@ -106,16 +145,22 @@ export function update() {
   if (!on) return;
   // While a sheet about email is open there is no screen, so its time is not recorded.
   const next = emailOpen() ? '' : codeName(screenOf()) || '';
-  // The sign-up screen, counted with no ID.
-  if (next.startsWith('signin')) { if (!wasSignin) countStep('signin:shown', { demo }); wasSignin = true; }
-  else if (wasSignin && next) { countStep('signin:done', { demo }); wasSignin = false; }
 
   if (detailAllowed() && !visitStarted) {
     visitStarted = true;
+    lastUse = Date.now();
     track('session', 'start');
   }
   if (next !== screen) {
-    leave();
+    // A sheet opening over a screen (or one about email, which is not
+    // recorded) pauses that screen's stay, and closing it goes on with it.
+    const over = (next === `${screen}:sheet` || (next === '' && document.querySelector('#sheet[open]'))) && screen && !paused;
+    if (over) { credit(); paused = { screen, spent }; spent = 0; }
+    else {
+      leave();
+      if (paused && next === paused.screen) { spent = paused.spent; paused = null; }
+      else leavePaused();
+    }
     screen = next;
     // How long the app took to be drawn, when it opened straight into the app.
     if (!opened && next) opened = next.startsWith('signin') || next.startsWith('setup') ? -1 : performance.now();
@@ -124,7 +169,7 @@ export function update() {
   if (opened > 0 && !openSent && detailAllowed()) openSent = keep('timing', 'open', { value: opened });
   if (next.startsWith('setup:') && !setupStarted && detailAllowed()) {
     setupStarted = true;
-    setupT0 = performance.now();
+    setupClock(true);
     keep('step', 'setup:start');
   }
 }
@@ -135,8 +180,8 @@ export function step(name, value) {
   keep('step', codeName(name), Number.isFinite(value) ? { value } : {});
 }
 
-/** Seconds since setup was first shown in this visit (0 if it was not). */
-export const setupSeconds = () => (setupT0 ? Math.round((performance.now() - setupT0) / 1000) : 0);
+/** Seconds since setup was first shown with this browser's ID, across reloads (0 if it was not). */
+export const setupSeconds = () => setupClock();
 
 // ------------------------------------------------------------ presses
 
@@ -186,14 +231,14 @@ function onPress(ev) {
   const name = ctl ? controlName(ctl) : landedOn(el);
   if (!name) return;
   keep(ctl ? 'click' : 'dead_click', name);
-  // Presses from a pointer only (ev.detail is 0 for Enter on a button).
+  // Presses from a pointer only (ev.detail is 0 for Enter on a button). Three
+  // on one control within any second: the same name on the same screen, since
+  // a control drawn again after each press is a new element each time.
   if (!ev.detail) return;
-  const target = ctl || el;
-  const now = ev.timeStamp;
-  if (rage.el === target && now - rage.t <= RAGE.within) {
-    rage.n += 1;
-    if (rage.n === RAGE.presses) keep('rage_click', name, { value: rage.n });
-  } else rage = { el: target, t: now, n: 1 };
+  const now = ev.timeStamp, key = `${screen}|${name}`;
+  presses = presses.filter((p) => now - p.t <= RAGE.within && p.key === key);
+  presses.push({ key, t: now });
+  if (presses.length === RAGE.presses) keep('rage_click', name, { value: RAGE.presses });
 }
 
 // A key press only marks the visit as active; what was typed is never read.
@@ -201,21 +246,11 @@ function onKey() {
   touch();
 }
 
-// The sign-up screen's forms, by their code name. Not by the screen: pressing
-// Return can take the app past the sign-up screen before the form's own
-// submit event arrives.
-const signinForm = (el) => !!el?.closest?.('form[data-form^="signin"]');
-
-// Typing in a field counts as use, and in a sign-up form counts as "started" once.
+// Typing in a field counts as use. Typing on Create Account (not ticking the
+// box) is a step of the way in, counted once per browser (lib/metrics.js).
 function onInput(ev) {
   touch();
-  // Typing in a field, not ticking the agreement box.
-  if (signinForm(ev.target) && ev.target.matches('input:not([type="checkbox"]), textarea')) countStep('signin:started', { demo });
-}
-
-// Sending a sign-up form counts as "submitted".
-function onSubmit(ev) {
-  if (signinForm(ev.target)) countStep('signin:submitted', { demo });
+  if (ev.target?.closest?.('form[data-form="signin-create"]') && ev.target.matches('input:not([type="checkbox"])')) countFunnel('auth:typed', { demo });
 }
 
 // ------------------------------------------------------------ errors
@@ -294,31 +329,44 @@ function timeRequests() {
 
 // ------------------------------------------------------------ the visit
 
+// Hidden: the stay ends and the visit's length so far is kept, and everything
+// waiting is sent at once, since a hidden page may never be shown again.
+// Shown again: a new stay, and a new visit after half an hour away.
 function onHidden() {
-  if (document.visibilityState === 'hidden') { credit(); mark = 0; flush(); } else { mark = lastInput = performance.now(); }
+  if (document.visibilityState === 'hidden') {
+    leave();
+    noteVisitLength();
+    mark = 0;
+    flushAll();
+  } else {
+    mark = lastInput = performance.now();
+    if (visitStarted && Date.now() - lastUse > VISIT_GAP) startVisit();
+  }
 }
 
-// The page is being left: closes the visit with how long it was used, and sends what is left.
+// The page is being left: the stay and the visit's length, and everything waiting, sent now.
 function onLeave() {
   leave();
-  if (visitStarted) keep('session', 'end', { value: Math.min(used, LONGEST) });
-  flush();
+  leavePaused();
+  noteVisitLength();
+  flushAll();
 }
 
 /**
  * Starts watching, once. `screenOf` says which screen is showing, in code
  * characters (src/panel/app.js). Does nothing in the demo or a frame.
  */
-export function startInsight({ screenOf: fn, demo: isDemo = false, embedded = false } = {}) {
+export function startInsight({ screenOf: fn, demo: isDemo = false, embedded = false, newDay = () => {} } = {}) {
   if (on || isDemo || embedded) return;
   on = true;
   demo = isDemo;
   screenOf = fn || (() => '');
+  onNewDay = newDay;
+  day = reportDay();
   mark = lastInput = performance.now();
   document.addEventListener('click', onPress, true);
   document.addEventListener('keydown', onKey, true);
   document.addEventListener('input', onInput, true);
-  document.addEventListener('submit', onSubmit, true);
   document.addEventListener('visibilitychange', onHidden);
   window.addEventListener('pagehide', onLeave);
   window.addEventListener('error', onError);

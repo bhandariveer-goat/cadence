@@ -25,10 +25,12 @@ import * as agent from './views/agent.js';
 import * as memory from './views/memory.js';
 import * as mail from './views/mail.js';
 import * as insights from './views/insights.js';
+import * as manage from './views/manage.js';
+import * as savePrompt from './savePrompt.js';
 import { openPalette, installShortcuts, shortcutsSheet } from './views/palette.js';
 import { maybeStartTour, startTour } from './tour.js';
 import { startInsight, update as noteScreen } from './insight.js';
-import { allowDetail } from '../lib/metrics.js';
+import { allowDetail, noteUsage } from '../lib/metrics.js';
 import { open as openSetup } from './setup.js';
 import { checkinPicker } from './views/commitments.js';
 import * as showcase from './autoplay.js';
@@ -51,7 +53,9 @@ const VIEWS = {
   memory: memory.viewMemory,
   guide: guide.viewGuide,
   create: create.viewCreate,
-  insights: insights.viewInsights
+  insights: insights.viewInsights,
+  manage: manage.viewManage,
+  delete: manage.viewDelete
 };
 
 const TABS = {
@@ -62,7 +66,7 @@ const TABS = {
 const ACTIONS = {
   ...today.actions, ...plan.actions, ...crew.actions, ...activities.actions, ...account.actions, ...signin.actions,
   ...calendar.actions, ...calendars.actions, ...commitments.actions, ...guide.actions, ...create.actions,
-  ...onboarding.actions, ...agent.actions, ...memory.actions, ...mail.actions, ...insights.actions,
+  ...onboarding.actions, ...agent.actions, ...memory.actions, ...mail.actions, ...insights.actions, ...manage.actions, ...savePrompt.actions,
   go: (el) => { if (el.dataset.mode) app.planMode = el.dataset.mode; go(el.dataset.tab); },
   tab: (el) => { if (el.dataset.tab === activeTab() && app.stack.length === 0) { $('#view').scrollTop = 0; return; } go(el.dataset.tab); },
   back: () => back(),
@@ -104,7 +108,9 @@ function renderApp() {
     // Adding an email to an account that already exists on this device shows
     // the same screen, without signing that account out first. So do the two
     // questions asked just after signing in: a password, and a name.
-    const gate = !signedIn() || planConflict() || app.signin?.upgrading || ['name', 'password'].includes(app.signin?.step) ? 'signin' : (!S.profile.onboarded && !teacher) ? 'onboarding' : null;
+    // So do the "which plan?" and 13-or-older questions of a sign-in still under
+    // way (app.entry), and the word that an account was deleted.
+    const gate = !signedIn() || planConflict() || app.entry || app.signin?.upgrading || ['name', 'password', 'conflict', 'finish', 'deleted'].includes(app.signin?.step) ? 'signin' : (!S.profile.onboarded && !teacher) ? 'onboarding' : null;
 
     $('#demo-bar').hidden = !DEMO || EMBEDDED;
     if (DEMO) $('#demo-exit').href = signin.pageUrl('app.html');
@@ -130,7 +136,7 @@ function renderApp() {
       return;
     }
 
-    const allowed = teacher ? ['create', 'calendar', 'calendars', 'crew', 'club', 'account', 'guide'] : Object.keys(VIEWS).filter((v) => v !== 'create');
+    const allowed = teacher ? ['create', 'calendar', 'calendars', 'crew', 'club', 'account', 'manage', 'delete', 'guide'] : Object.keys(VIEWS).filter((v) => v !== 'create');
     if (!VIEWS[app.view] || !allowed.includes(app.view)) { app.view = teacher ? 'create' : 'today'; app.stack = []; }
 
     const tabs = TABS[teacher ? 'teacher' : 'student'];
@@ -174,6 +180,7 @@ function renderApp() {
     // The anonymous usage data (lib/metrics.js, insight.js): whether it may be kept, and which screen is up.
     allowDetail(app.S, { demo: DEMO });
     noteScreen();
+    savePrompt.renderSavePrompt(!signedIn() || !!app.signin || !app.S?.profile?.onboarded);
     if (again) { again = false; renderApp(); }
   }
 }
@@ -211,7 +218,7 @@ function renderAccount(hide) {
   btn.hidden = hide;
   if (hide) return;
   const name = app.S.account?.name || app.S.profile.name || '';
-  const initials = name.trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase() || '?';
+  const initials = name.trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase() || (app.S.account?.mode === 'guest' ? 'G' : '?');
   btn.textContent = initials;
   btn.dataset.tip = 'Account and settings';
   btn.setAttribute('aria-label', name ? `${name}: account and settings` : 'Account and settings');
@@ -379,7 +386,9 @@ installFieldHelpers();
 startInsight({
   screenOf: () => (shownScreen ? `${shownScreen}${document.querySelector('#sheet[open]') ? ':sheet' : ''}` : ''),
   demo: DEMO,
-  embedded: EMBEDDED
+  embedded: EMBEDDED,
+  // The first use on a new day counts that day, even with the page left open since the day before.
+  newDay: () => { if (app.S && signedIn()) noteUsage(app.S, { demo: DEMO }); }
 });
 
 // The theme can change from here, from another tab, or with the system at

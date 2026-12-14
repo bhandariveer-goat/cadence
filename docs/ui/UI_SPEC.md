@@ -111,9 +111,13 @@ a project that cannot email that address yet, too many tries (waits, says when).
 
 1. **What do you do outside class?** Tap tiles for activities (practice, a team, a
    job...). Each opens a small sheet for days and times or a weekly target.
-   At the bottom, "Connect your calendars" (`ob-calendars`) opens `setup.js`.
-2. **When is school?** A sheet for school days and hours, and roughly when you sleep.
-3. Done: Today opens, and the **tour** (`tour.js`) offers six one-sentence stops, a ring
+2. **Bring in your homework from Canvas.** "Connect Canvas" (`ob-canvas`) opens `setup.js`
+   at its Canvas row. Once a link works, the screen says how many assignments came in and
+   the bottom button changes from "Skip for now" to "Next". "Connect calendars"
+   (`ob-calendars`) offers the others. Left out inside Canvas, or when Canvas is already
+   connected; the calendars are then offered at the bottom of the first screen.
+3. **When is school?** A sheet for school days and hours, and roughly when you sleep.
+4. Done: Today opens, and the **tour** (`tour.js`) offers six one-sentence stops, a ring
    around each control. It shows once, can be skipped, and is replayed from Account >
    "Show me around".
 
@@ -126,6 +130,7 @@ Purpose: the one thing to do now.
 | Date, greeting, one sentence ("1 block planned today, about 30m...") | Read-only. The sentence says how many blocks and minutes, or that the day is clear |
 | Nudge card (a partner or leader) | "Mark as read" (`seen-nudge`) removes it |
 | **Next block** card (tinted with the thing's colour) | Shows when, the title, course, minutes, "part 1 of 2", and one line of what to do. **Start block** (`start-session`) marks it started and runs a timer; **Log it as done** (`checkin-session`, on an activity block) records it without a timer; **Move it later** (`skip-session`) lets the plan place it again; **Open guide** opens the assignment's guide. While running the buttons become **Mark done** (finishes the block, or the check-in sheet for an activity) and **Stop timer** (`stop-session`); stopping or finishing records the real time |
+| **Look over next week** (Sundays only) | Says how many assignments are due in the coming week and how much time is planned. **See next week** (`sunday-week`) opens it on the calendar; **Not today** (`prompt-dismiss`). Either puts it away until the next Sunday. Not shown when next week is empty. It takes the place of the suggested next step that day |
 | Check-in prompt ("How was Robotics build nights?") | **Check in** opens the check-in sheet (feel: great, okay, tough, an optional note, minutes); **Skip today** (`skip-fixed`) |
 | Day strip | The day as a path of blocks; tapping opens the day |
 | Streak card and week dots | Counts days with at least one check-in or finished block; "N freeze ready" |
@@ -243,3 +248,21 @@ An empty query lists everything.
 - Show events found in email to an AI company, or send them anywhere.
 - Use a second accent colour, a gradient, a pill-shaped button, an emoji icon, an
   em dash, or motion that nobody asked for (`DESIGN.md` has the full list).
+
+## Starting, signing in and leaving (December 2026)
+
+Design: [ACCOUNTS](../design/ACCOUNTS.md). Code: `views/signin.js`, `views/manage.js`,
+`savePrompt.js`.
+
+| Screen | What is on it | What each control does |
+| --- | --- | --- |
+| Start (`/app`) | The mark, "Start planning your week", three stacked buttons, the words that Continue as Guest agrees to the terms and is for people 13 or older, a set-aside guest week if there is one, and Sam's planned week (beside the buttons from 1024px, below them on a phone) | **Create Account** (primary) and **Sign In** (outlined) open their screens; **Continue as Guest** (quiet) starts at once, offline too; **Go back to it** reopens a week set aside at sign-out |
+| Create Account (`?start=create`) | Continue with Google (only when switched on), email, password with Show, the 13-or-older box, **Create Account** | Nothing is sent, and Google is not opened, until the box is ticked; the message sits next to the box. A guest's (or name-only) week comes along |
+| Sign In (`?start=signin`) | Continue with Google, email, password, **Sign In**, "Forgot your password?", links to Create Account and Continue as Guest | Never shows the box. A wrong password says so and points at the link below |
+| Forgot (`?start=forgot`) | Email, **Send a code** | Says the same whether or not the address has an account, then the code, then a new password |
+| One more step | The box and **Create Account**; "Cancel and go back" | For a first Google sign-in that did not start at Create Account. Cancel deletes the empty account Google made |
+| Which week | Keep both (primary), the account's, this browser's; Cancel | Nothing in this browser changes before the answer. The one not kept waits 30 days under Manage account |
+| Account | **Sign Out** at the top, beside the name | A sheet says nothing is deleted, and for a guest that the week is set aside here. Its button is the ordinary primary colour, never red |
+| Manage account | Signing in (email, password, Google), Your data (Download my data), and last, under a rule, a short "Delete account" paragraph with a small red text link | The link opens the deletion screen; nothing is deleted from here |
+| Delete | First: what is deleted, what is not, a way to download first, **Keep my account** and **Continue to delete**. Then: "Type DELETE to confirm", the password (or an emailed code, or Google), **Keep my account** and **Permanently Delete My Account** | The last button is not a form submit, so Enter never presses it. Pressed with something missing, it says what, next to the field, and deletes nothing. Afterwards, a screen says what was deleted, with **Back to the start** |
+| Save your progress | A small card in the bottom right corner (above the tab bar on a phone): "Want to save your progress?", **Create an Account**, **Maybe Later** | For a guest with an assignment or activity, once setup and the tour are done and no sheet is open. Maybe Later puts it away for a week, and the second time for good |

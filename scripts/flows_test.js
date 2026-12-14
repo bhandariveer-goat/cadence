@@ -415,17 +415,9 @@ try {
   // ========================================================== part 3: a new student
   log('\nPart 3: a new student on app.html');
   where = 'app';
-  await test('signs in with a name only and gets through the first-run screens to Today', async () => {
-    localStorage.removeItem(REAL);
-    await open('/app.html');
-    const consent = await until(() => $$('input[type="checkbox"][name]').find(visible) || $('form[data-form="signin-local"]'), 'the sign-in screen');
-    for (const box of $$('.signin input[type="checkbox"]').filter(visible)) { box.checked = true; box.dispatchEvent(new (win().Event)('change', { bubbles: true })); }
-    void consent;
-    await submit('signin-local', { name: 'Sam' });
-    await until(() => state(REAL)?.account?.mode && state(REAL).account.mode !== 'none', 'the account saved');
-    eq(state(REAL).profile.name, 'Sam');
+  const finishSetup = async () => {
     for (let i = 0; i < 12 && !$('#tabs .tab'); i++) {
-      const next = $$('[data-act="ob-next"], .ob button.primary, .ob [type="submit"]').find(visible);
+      const next = $$('[data-act="ob-next"]').find(visible);
       if (!next) break;
       next.click();
       await settle(250);
@@ -433,50 +425,158 @@ try {
     }
     await until(() => state(REAL).profile.onboarded === true, 'setup finished');
     await until(() => $$('#tabs .tab').length === 5, 'the tabs');
+  };
+  const choices = () => $$('.signin-choices button').filter(visible).map((b) => b.textContent.trim());
+  await test('the start screen offers three separate ways in, each with its own screen and address', async () => {
+    localStorage.removeItem(REAL);
+    await open('/app.html');
+    await until(() => choices().length === 3, 'the three choices');
+    eq(choices(), ['Create Account', 'Sign In', 'Continue as Guest']);
+    ok(!$('#consent'), 'the 13-or-older box is on the start screen');
+    await click('[data-act="signin-go"][data-step="create"]');
+    await until(() => $('form[data-form="signin-create"]'), 'Create Account');
+    ok($('#consent'), 'Create Account has the 13-or-older box');
+    eq(new URL(win().location.href).searchParams.get('start'), 'create', 'the address');
+    win().history.back();
+    await until(() => choices().length === 3, 'Back to the start');
+    await click('[data-act="signin-go"][data-step="signin"]');
+    await until(() => $('form[data-form="signin-password"]'), 'Sign In');
+    ok(!$('#consent'), 'Sign In asks the 13-or-older question again');
+    ok($$('[data-act="signin-go"][data-step="forgot"]').find(visible), 'no Forgot your password?');
   });
-  await test('the new student can add an assignment and see it on Today', async () => {
+  await test('Regression: Create Account will not send a code until the box is ticked', async () => {
+    await open('/app.html?start=create');
+    await submit('signin-create', { email: 'kid@example.test', password: 'long enough' });
+    ok(/13 or older/.test(screenText()), 'no word about the box');
+    eq($('form[data-form="signin-code"]'), null, 'a code was sent anyway');
+  });
+  await test('a new student continues as a guest and gets through the first-run screens to Today', async () => {
+    localStorage.removeItem(REAL);
+    await open('/app.html');
+    await click('[data-act="signin-guest"]');
+    await until(() => state(REAL)?.account?.mode === 'guest', 'a guest');
+    ok(state(REAL).profile.consentedAt, 'continuing did not record agreeing');
+    await finishSetup();
+    await until(() => state(REAL).account.id, 'the guest saved to the database', 8000);
+  });
+  await test('the guest adds an assignment, sees it on Today, and it is saved to the guest account', async () => {
     await tab('plan');
     await submit('quick-add', { text: 'Read chapter 4 for history tomorrow, 45 minutes' });
     const t = await until(() => Object.values(state(REAL).tasks).find((x) => /chapter 4/i.test(x.title)), 'the assignment');
     await tab('today');
     await until(() => $('#view').innerText.includes(t.title), 'the assignment on Today');
+    await until(() => state(REAL).cloud?.pushedAt, 'saved to the guest account', 8000);
   });
-  await test('signs in by email with a code', async () => {
-    localStorage.removeItem(REAL);
-    await open('/app.html');
-    await until(() => $('#signin-email'), 'the email field');
-    for (const box of $$('.signin input[type="checkbox"]').filter(visible)) { box.checked = true; box.dispatchEvent(new (win().Event)('change', { bubbles: true })); }
-    const codeInstead = $$('[data-act="signin-code-instead"], [data-act="signin-mode"]').find(visible);
-    if (codeInstead && codeInstead.dataset.act === 'signin-mode') { codeInstead.click(); await settle(); }
-    const way = $$('[data-act="signin-code-instead"]').find(visible);
-    for (const box of $$('.signin input[type="checkbox"]').filter(visible)) { box.checked = true; box.dispatchEvent(new (win().Event)('change', { bubbles: true })); }
-    if (way) { $('#signin-email').value = 'student@example.test'; way.click(); await settle(300); }
-    else {
-      const form = $('#signin-email').closest('form');
-      fill(form, { email: 'student@example.test' });
-      form.requestSubmit();
-      await settle(300);
-    }
+  await test('"Want to save your progress?" is offered once, and Maybe Later puts it away for a week', async () => {
+    // It waits while the tour is up.
+    ok(!visible($('#save-prompt')) || !$('.tour'), 'it showed over the tour');
+    const skip = await until(() => $('.tour [data-tour="skip"]') || (!$('.tour') && 'none'), 'the tour, or none');
+    if (skip !== 'none') { skip.click(); await settle(200); }
+    const card = await until(() => visible($('#save-prompt')) && $('#save-prompt'), 'the card');
+    eq(card.querySelector('h2').textContent, 'Want to save your progress?');
+    eq([...card.querySelectorAll('button')].map((b) => b.textContent.trim()), ['Create an Account', 'Maybe Later']);
+    ok(!doc().querySelector('dialog[open]'), 'it is a dialog in the way');
+    await click('[data-act="save-later"]');
+    await until(() => !visible($('#save-prompt')), 'put away');
+    eq(state(REAL).prompts.saveLater, 1);
+    await tab('plan');
+    await tab('today');
+    ok(!visible($('#save-prompt')), 'it came straight back');
+  });
+  await test('setup has a Canvas screen: connecting there brings the homework in, and skipping goes on', async () => {
+    // The same student, put back at the start of setup.
+    const again = async () => {
+      const st = state(REAL);
+      st.profile.onboarded = false;
+      localStorage.setItem(REAL, JSON.stringify(st));
+      await open('/app.html');
+      await click('[data-act="ob-next"]');
+      await until(() => /homework from Canvas/.test($('.ob h1')?.innerText || ''), 'the Canvas screen');
+    };
+    await again();
+    eq($('[data-act="ob-next"]').innerText.trim(), 'Skip for now');
+    await click('[data-act="ob-next"]');
+    await until(() => $('[data-act="school-sheet"]'), 'the school screen after skipping');
+    await again();
+    await click('[data-act="ob-canvas"]');
+    const box = await until(() => $('#su-input-canvasFeed'), 'the Canvas link box, already open');
+    box.value = 'https://nueva.instructure.com/feeds/calendars/user_testtesttest.ics';
+    box.dispatchEvent(new (win().Event)('input', { bubbles: true }));
+    box.form.requestSubmit();
+    await until(() => state(REAL).sources.canvasFeed.enabled && !$('#su-input-canvasFeed'), 'the link connected', 10000);
+    $('#su-skip').click();
+    await until(() => /Canvas is connected/.test($('.ob h1')?.innerText || ''), 'the screen says it is connected');
+    eq($('[data-act="ob-next"]').innerText.trim(), 'Next');
+    // Connecting does not move the screens about: back is still the activities, next is still school.
+    await click('[data-act="ob-next"]');
+    await until(() => $('[data-act="school-sheet"]'), 'the school screen');
+    await click('[data-act="ob-back"]');
+    ok(/Canvas is connected/.test($('.ob h1').innerText));
+    await click('[data-act="ob-next"]');
+    await click('[data-act="ob-next"]');
+    await until(() => state(REAL).profile.onboarded === true, 'setup finished');
+  });
+  await test('on a Sunday, Today offers next week once, and opens it', async () => {
+    await until(() => $$('#tabs .tab').length === 5, 'the tabs');
+    if (sheet()) closeSheet();
+    const Real = win().Date;
+    const sunday = new Real();
+    sunday.setDate(sunday.getDate() + ((7 - sunday.getDay()) % 7));
+    sunday.setHours(13, 0, 0, 0);
+    const shift = sunday.getTime() - Real.now();
+    win().Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(Real.now() + shift); } static now() { return Real.now() + shift; } };
+    try {
+      // Work due in the week after that Sunday.
+      const due = new Real(sunday.getTime() + 3 * 86400000);
+      await tab('plan');
+      await submit('quick-add', { text: `Sunday check worksheet ${due.getMonth() + 1}/${due.getDate()}, 30 minutes` });
+      await tab('today');
+      const see = await until(() => $('[data-act="sunday-week"]'), 'the Sunday card');
+      ok(/assignments? due/.test(see.closest('.card').innerText), see.closest('.card').innerText);
+      see.click();
+      await until(() => /Next week/.test($('#view').innerText), 'next week on the calendar');
+      await tab('today');
+      ok(!$('[data-act="sunday-week"]'), 'put away for this Sunday');
+    } finally { win().Date = Real; }
+  });
+  let guestId = null;
+  await test('the guest creates an account: the same account, with the week still there', async () => {
+    guestId = state(REAL).account.id;
+    await click('[data-act="open-account"]');
+    await click('[data-act="account-create"]');
+    await submit('signin-create', { email: 'student@example.test', password: 'long enough', consent: true });
     await submit('signin-code', { code: '123456' });
-    await until(() => state(REAL)?.account?.email === 'student@example.test', 'the email account saved');
-    // Then two optional questions: a password for next time, and a name.
-    for (let i = 0; i < 3; i++) {
-      const skip = $$('[data-act="signin-skip-password"]').find(visible);
-      if (skip) { skip.click(); await settle(300); continue; }
-      if ($$('form[data-form="signin-name"]').find(visible)) { await submit('signin-name', { name: 'Sam' }); continue; }
-      break;
-    }
-    await until(() => !$('#signin-email') && !$$('[data-act="signin-skip-password"]').find(visible), 'past sign-in');
+    await until(() => state(REAL)?.account?.mode === 'cloud', 'an account');
+    eq([state(REAL).account.id, state(REAL).account.email], [guestId, 'student@example.test'], 'a new account instead of the same one');
+    ok(Object.values(state(REAL).tasks).some((x) => /chapter 4/i.test(x.title)), 'the assignment was lost');
+    await submit('signin-name', { name: 'Sam' });
+    await until(() => $$('#tabs .tab').length === 5, 'back in the app');
+    eq(state(REAL).account.name, 'Sam');
+  });
+  await test('Sign Out is at the top of Account, and deleting is not on that screen at all', async () => {
+    await tab('today');
+    await click('[data-act="open-account"]');
+    const out = await until(() => $$('.profile [data-act="account-signout"]').find(visible), 'Sign Out at the top');
+    eq(out.textContent.trim(), 'Sign Out');
+    eq($$('[data-act="delete-open"], [data-act="account-delete"]').filter(visible).length, 0, 'a delete control on the Account screen');
+    out.click();
+    await settle(200);
+    const f = await waitSheet('sign out');
+    ok(/Nothing is deleted|nothing is deleted/.test(f.innerText), 'the sheet does not say nothing is deleted');
+    ok(!f.querySelector('.danger, .danger-solid'), 'a red button in Sign Out');
+    await press(f, 'out');
+    await until(() => (state(REAL)?.account?.mode || 'none') === 'none', 'signed out');
+    await until(() => choices().length === 3, 'the start screen');
+  });
+  await test('signing back in with email and password brings the week back, without the 13-or-older box', async () => {
+    await click('[data-act="signin-go"][data-step="signin"]');
+    ok(!$('#consent'), 'the box');
+    await submit('signin-password', { email: 'student@example.test', password: 'long enough' });
+    await until(() => state(REAL)?.account?.mode === 'cloud', 'signed in');
+    await until(() => Object.values(state(REAL).tasks || {}).some((x) => /chapter 4/i.test(x.title)), 'the week back');
+    await until(() => $$('#tabs .tab').length === 5, 'the app');
   });
   await test('the signed-in student connects a Canvas calendar link and its assignments come in', async () => {
-    for (let i = 0; i < 12 && !$('#tabs .tab'); i++) {
-      const next = $$('[data-act="ob-next"], .ob button.primary, .ob [type="submit"]').find(visible);
-      if (!next) break;
-      next.click();
-      await settle(250);
-      if (sheet()) closeSheet();
-    }
-    await until(() => $$('#tabs .tab').length === 5, 'the tabs');
     if (sheet()) closeSheet();
     await tab('calendar');
     await click('[data-act="open-calendars"]');
@@ -502,6 +602,44 @@ try {
     await press(f, 'create');
     for (let i = 0; i < 2 && sheet(); i++) { if (/code|invite|share/i.test(sheet().innerText)) break; await pressMain(sheet()); }
     await until(() => /Robotics test/.test(doc().body.innerText), 'the club on screen', 8000);
+    closeSheet();
+  });
+  await test('Regression: deleting takes its own screen, the word DELETE, the password and the last button', async () => {
+    await tab('today');
+    await click('[data-act="open-account"]');
+    await click('[data-act="manage-open"]');
+    await click('[data-act="delete-open"]');
+    ok(/This is permanent/.test(screenText()), 'no word that it is permanent');
+    await click('[data-act="delete-next"]');
+    const last = await until(() => $$('[data-act="delete-forever"]').find(visible), 'the last button');
+    eq(last.textContent.trim(), 'Permanently Delete My Account');
+    // Pressed with nothing typed: it says what is missing, and nothing is deleted.
+    last.click();
+    await settle(200);
+    ok(/Type the word DELETE/.test(screenText()), 'no word about DELETE');
+    $('#delete-word').value = 'delete';
+    $$('[data-act="delete-forever"]').find(visible).click();
+    await settle(200);
+    ok(/capital letters/.test(screenText()), 'lower case was taken');
+    $('#delete-word').value = 'DELETE';
+    $$('[data-act="delete-forever"]').find(visible).click();
+    await settle(200);
+    ok(/password/.test(screenText()), 'deleted without the password');
+    eq(state(REAL).account.mode, 'cloud', 'deleted already');
+    $('#delete-word').value = 'DELETE';
+    $('#delete-password').value = 'wrong password';
+    $$('[data-act="delete-forever"]').find(visible).click();
+    await until(() => /not right/.test(screenText()), 'a wrong password refused');
+    eq(state(REAL).account.mode, 'cloud', 'deleted with a wrong password');
+    $('#delete-word').value = 'DELETE';
+    $('#delete-password').value = 'long enough';
+    $$('[data-act="delete-forever"]').find(visible).click();
+    await until(() => /Your account was deleted/.test(screenText()), 'the outcome', 8000);
+    eq(state(REAL).account.mode, 'none');
+    await click('[data-act="signin-go"][data-step="start"]');
+    await click('[data-act="signin-go"][data-step="signin"]');
+    await submit('signin-password', { email: 'student@example.test', password: 'long enough' });
+    await until(() => /do not match/.test(screenText()), 'the account still signs in');
   });
   await test('no errors for a new student', () => eq(errors.filter((e) => e.startsWith('app')), []));
 } finally {

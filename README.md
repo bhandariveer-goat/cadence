@@ -64,13 +64,15 @@ changing the privacy-relevant surface (what is stored or what talks to what), re
 | Calendars and other sources, Google Calendar writing | [docs/design/INTEGRATIONS.md](docs/design/INTEGRATIONS.md) |
 | Events found in email | [docs/EMAIL_EVENTS_SPEC.md](docs/EMAIL_EVENTS_SPEC.md) |
 | The database and its rules | [docs/design/DATABASE.md](docs/design/DATABASE.md) |
+| Accounts, guests, signing out and deleting | [docs/design/ACCOUNTS.md](docs/design/ACCOUNTS.md) |
+| Anonymous usage data and every number on Insights | [docs/design/ANALYTICS.md](docs/design/ANALYTICS.md) |
 | Keeping the privacy promises true | [docs/design/PRIVACY_AND_CLAIMS.md](docs/design/PRIVACY_AND_CLAIMS.md), [CLAIMS.md](CLAIMS.md) |
 | **UI and interaction specification** | [docs/ui/UI_SPEC.md](docs/ui/UI_SPEC.md) |
 | Visual design system (colour, type, spacing, dark mode) | [DESIGN.md](DESIGN.md) |
 | First-run experience and how it is measured | [docs/VALUE_PROPOSITION_AND_FTUE.md](docs/VALUE_PROPOSITION_AND_FTUE.md) |
 | **Features not built yet** | [docs/proposals/](docs/proposals/README.md) |
 | **Tests and coverage** | [TESTING.md](TESTING.md), [COVERAGE.md](COVERAGE.md) |
-| **Operating it** | [LAUNCH.md](LAUNCH.md) (domain, Supabase, email, assistant), [STORE.md](STORE.md) (Chrome Web Store), [docs/GOOGLE_VERIFICATION.md](docs/GOOGLE_VERIFICATION.md) |
+| **Operating it** | [LAUNCH.md](LAUNCH.md) (domain, Supabase, email, assistant), [docs/GOOGLE_SIGN_IN.md](docs/GOOGLE_SIGN_IN.md) (guests' codes, Google sign-in), [STORE.md](STORE.md) (Chrome Web Store), [docs/GOOGLE_VERIFICATION.md](docs/GOOGLE_VERIFICATION.md) |
 
 The rest of this file is a reference for how the product behaves and is configured.
 
@@ -822,6 +824,7 @@ src/panel/views/mail.js                  an email event's detail: the sentence i
 scripts/mail_*_test.html, metrics_test.html, panel_preview.html   browser tests (not shipped)
 supabase/usage_queries.sql, ux_reports.sql    reading the usage data
 supabase/usage_check.sql, ux_check.sql        checking its SQL and reports on a real database (changes nothing)
+supabase/accounts_check.sql              checking guests, registering and deleting on a real database (changes nothing)
 docs/VALUE_PROPOSITION_AND_FTUE.md       value proposition, first-run experience, and how both are measured
 supabase/schema.sql                      database tables and security policies
 scripts/devserver.py                     local server with mock backends

@@ -33,15 +33,16 @@ cp scripts/pre-commit .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
 | `mail_events_test.html` | Unit | Finding events in email: replies, forwards, cancellations, changes and time zones | 97 |
 | `mail_core_test.html` | Unit | Email reading core | 14 |
 | `sync_test.html` | Subsystem | Saving on this device and to the account (several open pages, a lost answer, sign-in links, signing out in another tab, error wording), Canvas tasks saved under an old key, and Crew requests and club goals | 31 |
+| `accounts_test.html` | Subsystem | Guests, a guest becoming an account (same ID), an existing email, keep both, an answer lost after it worked, signing out (set aside), deleting (the word, a recent sign-in, a lost answer), a school web filter, Google (stand-in Supabase: `scripts/fake_supabase.js`) | 23 |
 | `canvas_sync_test.html` | End to end | The real panel in a frame, with this page standing in for a Canvas page: work deleted or dismissed in Canvas, and a page that says it is another site | 2 |
 | `bridge_test.html` | Unit | How the panel asks Canvas for things inside the extension: only over Chrome's own tab messaging, never by window messages | 3 |
 | `mail_bridge_test.html` | Subsystem | Email between the extension and the website | 11 |
-| `metrics_test.html` | Subsystem | Anonymous usage counts, browser and server | 35 |
+| `metrics_test.html` | Subsystem | Anonymous usage counts, browser and server: Pacific days, visits, sending on the way out, the way in once per browser, arriving set up | 40 |
 | `server_test.html` | Subsystem | The calendar link fetcher (including what a name resolves to), the visit counter and the assistant's server | 173 |
 | `worker_test.html` | Subsystem | The extension's background worker: reminders and snoozes, the daily note, the toolbar button, background sync, answering the website | 33 |
 | `content_test.html` | Subsystem | The script on Canvas pages: the launcher, the panel frame, and the bridge that makes Canvas requests with the student's login, by window messages and by Chrome's own messaging | 29 |
 | `e2e_test.html` | End to end | The real demo app and homepage, clicked through, with markup typed into every field | 9 |
-| `flows_test.html` | End to end | The main flows with their results checked (an activity added, renamed, checked in on and removed; an assignment typed, finished and reopened; the calendar, assistant, palette and theme; starting and finishing a work block), a crawler that presses every button and answers every sheet on every screen, and a new student signing in by name or email code, connecting a Canvas link and starting a Crew club | 38 |
+| `flows_test.html` | End to end | The main flows with their results checked (an activity added, renamed, checked in on and removed; an assignment typed, finished and reopened; the calendar, assistant, palette and theme; starting and finishing a work block), a crawler that presses every button and answers every sheet on every screen, and a new student: the three ways in, Continue as Guest, setup with its Canvas screen, the save-your-progress card, the guest making an account, signing out and back in, a Canvas link, a Crew club, the Sunday card, and deleting the account step by step | 46 |
 
 In all, 719 tests and 52 reader cases. Line coverage is 78.9% (see
 [COVERAGE.md](COVERAGE.md)).

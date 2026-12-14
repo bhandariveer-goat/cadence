@@ -46,7 +46,7 @@ await test('a new person who has finished setup sends one daily word and one mil
   reset();
   await M.noteUsage(plan(), { now: NOW });
   eq(sent.map((s) => s.body.event), ['active', 'onboarded']);
-  ok(sent.every((s) => Object.keys(s.body).sort().join() === 'event,id'), `only id and event: ${JSON.stringify(sent.map((s) => Object.keys(s.body)))}`);
+  ok(sent.every((s) => Object.keys(s.body).sort().join() === 'day,event,id' && s.body.day === M.reportDay(NOW)), `only id, event and the day: ${JSON.stringify(sent.map((s) => s.body))}`);
   ok(sent.every((s) => /^[0-9a-f-]{36}$/.test(s.body.id) && s.body.id === sent[0].body.id), 'one random ID');
   ok(sent.every((s) => s.url.endsWith('/api/metric') && s.method === 'POST' && s.keepalive));
 });
@@ -204,17 +204,71 @@ await test('turning usage data off drops what is waiting and keeps nothing more'
   eq(M.allowDetail(plan()), false);
   await M.setUsage(true);
 });
-await test('time to a milestone is measured in seconds from agreeing to the terms', async () => {
+await test('time to a milestone is measured in seconds from agreeing to the terms, for one reached here', async () => {
   reset(); await M.usageIsOn();
-  const st = plan({ profile: { consentedAt: new Date(NOW - 90 * 1000).toISOString() } });
-  M.allowDetail(st);
-  await M.noteUsage(st, { now: NOW });
+  const agreed = new Date(NOW - 90 * 1000).toISOString();
+  M.allowDetail(plan({ profile: { consentedAt: agreed } }));
+  // Counted first while setup was not finished, then finished here.
+  await M.noteUsage(plan({ profile: { consentedAt: agreed, onboarded: false } }), { now: new Date(+NOW - 30000) });
+  await M.noteUsage(plan({ profile: { consentedAt: agreed } }), { now: NOW });
   await M.flush();
   const recs = sent.filter((s) => s.body.events).flatMap((s) => s.body.events);
   eq(recs.map(({ k, n, v }) => [k, n, v]), [['milestone', 'onboarded', 90]]);
 });
+await test('Regression: a week already set up when this browser first counts (signed in elsewhere first) is not timed as a win here', async () => {
+  reset(); await M.usageIsOn();
+  const st = plan({ profile: { consentedAt: new Date(NOW - 90 * 1000).toISOString() }, commitments: [{ id: 'c', archived: false }] });
+  M.allowDetail(st);
+  await M.noteUsage(st, { now: NOW });
+  await M.flush();
+  eq(sent.filter((s) => s.body.event).map((s) => s.body.event), ['active', 'onboarded', 'has_work'], 'the counts still go');
+  eq(sent.filter((s) => s.body.events).flatMap((s) => s.body.events).map(({ k, n }) => [k, n]), [['step', 'setup:arrived']]);
+});
+await test('Regression: the day is Pacific time, so an evening in California is still that day', () => {
+  eq(M.reportDay(new Date('2026-12-13T07:30:00Z')), '2026-12-12', '11:30pm on the 12th in California');
+  eq(M.reportDay(new Date('2026-12-13T08:30:00Z')), '2026-12-13', '12:30am on the 13th');
+  eq(M.reportDay(new Date('2026-07-01T06:59:00Z')), '2026-06-30', 'summer time');
+});
+await test('Regression: a new visit keeps what the old one left waiting under the old visit\'s ID, and leaving sends it all at once', async () => {
+  reset(); await M.usageIsOn(); M.allowDetail(plan());
+  M.newVisit();
+  for (let i = 0; i < 45; i++) M.track('click', 'tab:today');
+  M.newVisit();
+  M.track('session', 'start');
+  sent.length = 0;
+  M.flushAll();
+  await new Promise((r) => setTimeout(r, 50));
+  const batches = sent.filter((x) => x.body.events);
+  eq(batches.map((b) => b.body.events.length), [40, 5, 1], 'every record, in batches, one visit each');
+  ok(batches[0].body.session === batches[1].body.session && batches[2].body.session !== batches[0].body.session, 'the visits were mixed');
+  eq(batches[2].body.events[0].q, 0, 'the new visit starts its own order');
+  sent.length = 0;
+  M.flushAll();
+  await M.flush();
+  eq(sent.length, 0, 'sent twice');
+});
 
 log('\nThe sign-up screen (no ID)');
+await test('the way in is counted once per browser, a later step brings the earlier ones, and it never carries an ID', async () => {
+  reset();
+  localStorage.removeItem('cadence.signup.v1');
+  eq(await M.countFunnel('auth:create'), false, 'counted before the start screen was');
+  ok(await M.countFunnel('auth:seen'));
+  ok(await M.countFunnel('auth:sent'));
+  eq(await M.countFunnel('auth:seen'), false, 'twice');
+  eq(await M.countFunnel('auth:typed'), false, 'a step already brought along');
+  eq(sent.map((x) => x.body), [{ steps: ['auth:seen'] }, { steps: ['auth:create', 'auth:typed', 'auth:sent'] }]);
+  ok(await M.countFunnel('auth:signed-in'), 'signing in is counted for anyone');
+  eq(sent.at(-1).body, { steps: ['auth:signin', 'auth:signed-in'] });
+  // A month later the same browser counts again.
+  sent.length = 0;
+  ok(await M.countFunnel('auth:seen', { now: Date.now() + 31 * 86400000 }));
+  localStorage.setItem(KEY, JSON.stringify({ id: '', off: true, sent: {} }));
+  localStorage.removeItem('cadence.signup.v1');
+  eq(await M.countFunnel('auth:seen'), false, 'counted with usage data off');
+  localStorage.removeItem('cadence.signup.v1');
+  reset();
+});
 await test('a sign-up step goes with no ID at all, once per page load', async () => {
   reset();
   ok(await M.countStep('signin:shown'));
@@ -290,6 +344,13 @@ await test('a good request calls record_usage with the ID and word and answers 2
   const r = await call({ id: ID, event: 'has_work' });
   eq([r.status, rpcCalls.length, rpcCalls[0].path, rpcCalls[0].body], [204, 1, '/rest/v1/rpc/record_usage', { p_id: ID, p_event: 'has_work' }]);
   eq(rpcCalls[0].headers.apikey.startsWith('sb_publishable_'), true);
+});
+await test('a count names its day as a date or not at all, and the database is given it to check', async () => {
+  rpcCalls.length = 0;
+  eq((await call({ id: ID, event: 'active', day: '2026-12-12' })).status, 204);
+  eq(rpcCalls[0].body, { p_id: ID, p_event: 'active', p_day: '2026-12-12' });
+  for (const body of [{ id: ID, event: 'active', day: 'yesterday' }, { id: ID, event: 'active', day: 20261212 }, { id: ID, event: 'forget', day: '2026-12-12' }]) eq((await call(body)).status, 400, JSON.stringify(body));
+  eq(rpcCalls.length, 1);
 });
 await test('forget calls forget_usage', async () => {
   rpcCalls.length = 0;

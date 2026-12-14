@@ -103,6 +103,31 @@ a column people write, add a size check, a column grant and a test.
 
 ## Tests
 
-`ux_check.sql` and `usage_check.sql` run in the SQL editor and undo themselves. The
+`ux_check.sql`, `usage_check.sql` and `accounts_check.sql` run in the SQL editor and undo themselves. The
 audit's checks (each rule above, and the same checks failing on the old schema) were
 run in blocks that end in an error on purpose, so nothing is kept.
+
+## Accounts and guests (December 2026)
+
+See [ACCOUNTS](ACCOUNTS.md) for the flows.
+
+- `registrations` (one row per account, written only by `complete_registration()`):
+  the account confirmed 13 or older and agreed to the terms. Accounts that had a
+  confirmed email before the table existed were added to it.
+- `registered_account()`: a registered account (a row there, or an email identity,
+  which older copies of Cadence only made after the box was ticked). Every Crew
+  table's restrictive policy now asks for it, so a guest, or an account Google made
+  that has not confirmed, reaches none of them.
+- `planner_state` lets a guest (an anonymous account) keep its own row: the policy
+  "guests and registered accounts". `guest_plan_limits` keeps a guest's week under
+  1 MB, caps new guest weeks at 3,000 a day, and tidies now and then.
+- `tidy_accounts()`: removes guests unused for 180 days (30 without a week), judging
+  use by the last session renewal and the last save. Supabase does not move
+  `last_sign_in_at` when a session is renewed, so it alone would remove active guests.
+- `delete_my_account(confirmation)`: deletes only with `'DELETE'` and, for an account,
+  only within ten minutes of signing in (the token's `amr`). A guest has only the word.
+  It reads whether the account is anonymous from `auth.users`, not the token, so an old
+  guest token cannot skip the check once the account has an email.
+- `report_day()`: the Pacific calendar day every count is dated by
+  ([ANALYTICS](ANALYTICS.md)).
+

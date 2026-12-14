@@ -55,8 +55,9 @@ predict who stays.
 1. Homepage, "Open Cadence".
 2. Sign in: a name only, or an email, with the age and terms box.
 3. Onboarding, screen 1: "What do you do outside class?" (activities).
-4. Onboarding, screen 2: "When is school?" (school hours).
-5. Optional: "Connect your calendars" (Canvas link and others).
+4. Onboarding, screen 2: "Bring in your homework from Canvas", which can be skipped
+   (counted as `setup:canvas:connected` or `setup:canvas:skip`).
+5. Onboarding, screen 3: "When is school?" (school hours).
 6. Today, empty if nothing is in yet: "Your week starts here", with a button to
    bring in Canvas and a box to type what is on.
 7. A six-stop tour, once.
@@ -75,7 +76,7 @@ places, as guesses to check, not findings:
 
 - Step 6 for a student with no Canvas link to hand: an empty Today is a weak
   first impression, and the instruction is to type what is on.
-- Step 5, if connecting a calendar is where people stop.
+- Step 4, if connecting Canvas is where people stop.
 
 **Do not change the first run on a guess.** Measure first, change one thing,
 and look again.

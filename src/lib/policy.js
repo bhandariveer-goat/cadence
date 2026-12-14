@@ -13,6 +13,6 @@
 // the date and say what changed.
 
 export const POLICY_CHANGE = {
-  date: '2026-12-07',
-  what: 'Sign-in emails are now delivered by Resend, an email sending service, which receives your email address and the email with your code.'
+  date: '2026-12-12',
+  what: 'You can now use Cadence as a guest, and a guest\'s week is saved to Cadence\'s database under a random ID, with no name or email. Where Cadence offers Google sign-in, Google sends your name, email address and profile picture address. Deleting an account now asks you to type DELETE and show who you are.'
 };

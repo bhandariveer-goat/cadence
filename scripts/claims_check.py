@@ -205,22 +205,24 @@ proof_feed_server_calls.shows = 'netlify/functions/canvas-feed.mjs: the only dat
 
 
 def proof_delete_order(root):
-    t = code(root, 'src/panel/views/account.js')
-    m = re.search(r'async function deleteFlow\(\)(.*?)\n}(?:\n|$)', t, re.S)
+    t = code(root, 'src/panel/core.js')
+    m = re.search(r'export async function deleteAccount\(word\)(.*?)\n}(?:\n|$)', t, re.S)
     body = m.group(1) if m else ''
-    server = body.find('rpc/delete_my_account')
-    refused = body.find('Nothing was deleted')
-    wipe = body.find('signOut({ wipe: true, force: true })')
-    if min(server, refused, wipe) < 0 or not (server < refused < wipe):
-        return 'deleteFlow no longer deletes on the server first, says "Nothing was deleted" on failure, and only then wipes this browser'
-proof_delete_order.shows = 'src/panel/views/account.js: delete on the server first; on failure say "Nothing was deleted" and stop; only then wipe this browser'
+    server, wipe = body.find('app.cloud.deleteAccount(word)'), body.find('await forgetHere()')
+    if min(server, wipe) < 0 or server > wipe or 'Nothing was deleted' not in code(root, 'src/panel/views/manage.js') \
+            or "rest('rpc/delete_my_account'" not in code(root, 'src/lib/cloud.js'):
+        return 'deleteAccount no longer deletes on the server first and only then wipes this browser, or the screen no longer says "Nothing was deleted" when it fails'
+proof_delete_order.shows = 'src/panel/core.js deleteAccount and views/manage.js: delete on the server first; on failure say "Nothing was deleted" and stop; only then wipe this browser'
 
 
 def proof_delete_account_sql(root):
-    m = re.search(r'create or replace function delete_my_account\(\).*?end \$\$;', code(root, 'supabase/schema.sql'), re.S)
-    if not m or 'delete from auth.users where id = auth.uid()' not in m.group(0):
+    m = re.search(r'create or replace function delete_my_account\(confirmation text default null\).*?end \$\$;', code(root, 'supabase/schema.sql'), re.S)
+    body = m.group(0) if m else ''
+    if 'delete from auth.users where id = auth.uid()' not in body:
         return 'delete_my_account() no longer deletes the signed-in account'
-proof_delete_account_sql.shows = 'supabase/schema.sql: delete_my_account() deletes the signed-in account and nothing else'
+    if "confirmation is distinct from 'DELETE'" not in body or "auth.jwt() -> 'amr'" not in body or 'now()) - 600' not in body:
+        return 'delete_my_account() no longer asks for the word DELETE and, for an account, a sign-in in the last ten minutes'
+proof_delete_account_sql.shows = 'supabase/schema.sql: delete_my_account() deletes the signed-in account and nothing else, only with the word DELETE and, for an account, a sign-in in the last ten minutes'
 
 
 def proof_google_writes_own(root):
@@ -310,19 +312,23 @@ proof_outline_answers.shows = 'src/lib/outline.js: lines that read like an answe
 
 
 def proof_delete_wipes_browser(root):
-    if 'signOut({ wipe: true, force: true })' not in code(root, 'src/panel/views/account.js'):
-        return 'deleting no longer wipes this browser, chats included'
-proof_delete_wipes_browser.shows = 'src/panel/views/account.js: deleting calls the same wipe as signing out'
+    m = re.search(r'export async function deleteAccount\(word\)(.*?)\n}(?:\n|$)', code(root, 'src/panel/core.js'), re.S)
+    if not m or 'await forgetHere()' not in m.group(1) or 'await dropAsides(a.id)' not in m.group(1):
+        return 'deleting no longer wipes this browser, chats and weeks set aside included'
+proof_delete_wipes_browser.shows = 'src/panel/core.js: deleting calls the same wipe as signing out, and removes what the account set aside'
 
 
 def proof_sign_out_clears(root):
     t = code(root, 'src/panel/core.js')
     m = re.search(r'export async function signOut.*?\n}(?:\n|$)', t, re.S)
-    body = m.group(0) if m else ''
+    if not m or 'await forgetHere();' not in m.group(0):
+        return 'signing out no longer forgets this browser\'s copy'
+    f = re.search(r'async function forgetHere\(\).*?\n}(?:\n|$)', t, re.S)
+    body = f.group(0) if f else ''
     for need in ["'cadence.assistant-session'", "'cadence.pending-invite'", "'cadence.consented-at'", 'clearChats()']:
         if need not in body:
             return f'signing out no longer clears {need}'
-proof_sign_out_clears.shows = 'src/panel/core.js: signing out clears the chats, the hidden account, a waiting invite and the terms agreement from this browser'
+proof_sign_out_clears.shows = 'src/panel/core.js: signing out clears the chats, the hidden account, a waiting invite and the terms agreement from this browser (a guest\'s week and chats are set aside first)'
 
 
 # ------------------------------------------------------------------- Gmail
@@ -552,11 +558,13 @@ INSIGHT = 'src/panel/insight.js'
 USAGE_WORDS = ['active', 'onboarded', 'has_work', 'checked_in', 'connected']
 USAGE_KINDS = ['screen', 'click', 'dead_click', 'rage_click', 'step', 'error', 'timing', 'session', 'milestone']
 USAGE_STEPS = ['signin:shown', 'signin:started', 'signin:submitted', 'signin:done']
+# The way in, once per browser (lib/metrics.js FUNNEL), which the privacy page lists too.
+USAGE_FUNNEL = ['auth:seen', 'auth:create', 'auth:typed', 'auth:sent', 'auth:made', 'auth:guest', 'auth:guest-made', 'auth:signin', 'auth:signed-in']
 USAGE_NAME = "/^[a-z0-9][a-z0-9_.:-]{0,79}$/"
 # What insights() may return, key by key (supabase/ux_check.sql checks the same list on a real database).
-INSIGHT_KEYS = ['days', 'overview', 'accounts', 'daily', 'retention', 'signup', 'setup', 'setup_time', 'tour', 'tour_skips', 'screens', 'most_pressed', 'least_pressed', 'dead_clicks', 'rage_clicks', 'errors', 'early_errors', 'speed', 'value', 'visits', 'stops']
+INSIGHT_KEYS = ['days', 'today', 'first_day', 'time_zone', 'pacific_from', 'accounts', 'installs', 'daily', 'retention', 'signup', 'signup_before', 'setup', 'setup_steps', 'tour', 'tour_skips', 'screens', 'most_pressed', 'least_pressed', 'dead_clicks', 'rage_clicks', 'errors', 'early_errors', 'speed', 'value', 'visits', 'stops']
 # The only bodies lib/metrics.js sends, with spaces taken out.
-USAGE_BODIES = {'id:rec.id,event', "id:rec.id,event:'forget'", 'id,session:visit,events:batch', 'steps:[name]'}
+USAGE_BODIES = {'id:rec.id,event,day:today', "id:rec.id,event:'forget'", 'id,session:of,events:batch.map((b)=>b.rec)', 'id,session:of,events:batch', 'steps:[name]', 'steps:due'}
 # The sheets about email, whose heading carries data-about="email" so insight.js records nothing while one is open.
 EMAIL_SHEETS = {
     'src/panel/views/mail.js': '<h2 data-about="email">${esc(e.title)}</h2>',
@@ -566,7 +574,7 @@ EMAIL_SHEETS = {
 
 
 def words_in(text):
-    return re.findall(r"'([a-z_:]+)'", text)
+    return re.findall(r"'([a-z_:-]+)'", text)
 
 
 def proof_usage_payload(root):
@@ -598,7 +606,7 @@ def proof_usage_payload(root):
     m = re.search(r'x-forwarded|x-nf-|client-ip|user-agent|referer|cookie|console\.|\bgetStore\b|writeFile', fn, re.I)
     if m:
         return f'the usage function now reads or keeps {m.group(0)}'
-    for const, want in (('EVENTS', USAGE_WORDS), ('KINDS', USAGE_KINDS), ('STEPS', USAGE_STEPS)):
+    for const, want in (('EVENTS', USAGE_WORDS), ('KINDS', USAGE_KINDS), ('STEPS', USAGE_STEPS + USAGE_FUNNEL)):
         m = re.search(rf"const {const} = new Set\(\[([^\]]*)\]\)", fn)
         if not m or words_in(m.group(1)) != want:
             return f'the usage function accepts {const.lower()} other than the ones on the page'
@@ -611,8 +619,9 @@ def proof_usage_payload(root):
     if "kind in ('screen', 'click', 'dead_click', 'rage_click', 'step', 'error', 'timing', 'session', 'milestone')" not in sql \
             or sql.count("~ '^[a-z0-9][a-z0-9_.:-]{0,79}$'") < 2:
         return 'the table of how the app is used accepts kinds or names other than the ones on the page'
-    if sql.count("('signin:shown', 'signin:started', 'signin:submitted', 'signin:done')") < 2:
-        return 'the sign-up counts accept names other than the four'
+    listed = re.findall(r"in \(('signin:shown'[^)]*)\)", sql)
+    if len(listed) < 2 or any(words_in(x) != USAGE_STEPS + USAGE_FUNNEL for x in listed):
+        return 'the sign-up counts accept names other than the steps on the page'
 proof_usage_payload.shows = 'lib/metrics.js, netlify/functions/metric.mjs, supabase/schema.sql: a random ID with five words, records of a fixed kind and a code-character name, and the four sign-up steps; each is rebuilt from its fields and checked again by the database'
 
 
@@ -668,7 +677,7 @@ def proof_usage_local_id(root):
         return 'the plan now has a place for usage data, which would copy the ID to the account'
     if re.search(r'cadence\.usage|lib/metrics', code(root, 'src/lib/cloud.js')):
         return 'the account copy now handles the usage ID'
-    if re.search(r'localStorage\.setItem|chrome\.storage\.local\.set', t.replace("chrome.storage.local.set({ [KEY]: v })", '').replace('localStorage.setItem(KEY, JSON.stringify(v))', '')):
+    if re.search(r'localStorage\.setItem|chrome\.storage\.local\.set', t.replace("chrome.storage.local.set({ [KEY]: v })", '').replace('localStorage.setItem(KEY, JSON.stringify(v))', '').replace('localStorage.setItem(FUNNEL_KEY, JSON.stringify(slot))', '')):
         return 'lib/metrics.js now stores something besides its own slot'
 proof_usage_local_id.shows = 'lib/metrics.js and store.js: the random ID is its own storage slot, not part of the plan, so portable() never copies it; records wait in memory'
 
@@ -1113,7 +1122,7 @@ CLAIMS = [
       has('src/lib/cloud.js', r"post\('signup', \{ data: \{\} \}\)")]),
 
     ('delete-is-real', 'Deleting an account erases it on the server first, and says so when it cannot',
-     [(PRIVACY, 'choose delete account. this erases your account, the saved plan, your check-ins, and your connections to partners and clubs'),
+     [(PRIVACY, 'press permanently delete my account. this erases your account, the saved plan, your check-ins, and your connections to partners and clubs'),
       (PRIVACY, 'it cannot be undone')],
      [proof_delete_order, proof_delete_account_sql, proof_cascade]),
 

@@ -1,6 +1,6 @@
 {
- "fingerprint": "ea65a51648e7bab9b02b755d74745027605da4e65ee4b3e1ffca766c71f996ec",
- "policy_date": "2026-12-07",
+ "fingerprint": "c0a99924ec1181231d556034e8b342521e69963020bb3e72298b5b90780c2482",
+ "policy_date": "2026-12-12",
  "surface": {
   "added_columns": [
    "alter table agent_usage add column if not exists steps int not null default 0;",
@@ -26,13 +26,16 @@
    "https://youtube.com"
   ],
   "storage_keys": [
+   "cadence.aside.v1",
    "cadence.assistant-session",
    "cadence.chats.${bucket}.v1",
    "cadence.consented-at",
    "cadence.demo.v1",
+   "cadence.google-pending",
    "cadence.had-account",
    "cadence.notice",
    "cadence.pending-invite",
+   "cadence.signup.v1",
    "cadence.state.v1",
    "cadence.theme",
    "cadence.usage.v1",
@@ -46,7 +49,7 @@
    "club_members": "club_id uuid not null references clubs on delete cascade, user_id uuid not null references profiles on delete cascade, role text not null default 'member' check (role in ('member', 'leader')), joined_at timestamptz not null default now(), primary key (club_id, user_id)",
    "club_posts": "id uuid primary key default gen_random_uuid(), club_id uuid not null references clubs on delete cascade, from_user uuid not null references profiles on delete cascade default auth.uid(), text text not null, at timestamptz not null default now()",
    "clubs": "id uuid primary key default gen_random_uuid(), name text not null, kind text not null default 'club' check (kind in ('club', 'class')), code text not null unique, leader uuid references profiles on delete set null, commitment jsonb, created_at timestamptz not null default now()",
-   "funnel_counts": "day date not null default current_date, name text not null check (name in ('signin:shown', 'signin:started', 'signin:submitted', 'signin:done')), count integer not null default 0, primary key (day, name)",
+   "funnel_counts": "day date not null default current_date, name text not null, count integer not null default 0, primary key (day, name)",
    "invites": "code text primary key, owner uuid not null references profiles on delete cascade default auth.uid(), used_by uuid references profiles on delete set null, created_at timestamptz not null default now()",
    "join_attempts": "user_id uuid not null, at timestamptz not null default now()",
    "kudos": "checkin_id uuid not null references checkins on delete cascade, from_user uuid not null references profiles on delete cascade default auth.uid(), at timestamptz not null default now(), primary key (checkin_id, from_user)",
@@ -55,6 +58,7 @@
    "partnerships": "user_a uuid not null references profiles on delete cascade, user_b uuid not null references profiles on delete cascade, created_at timestamptz not null default now(), primary key (user_a, user_b), check (user_a < user_b)",
    "planner_state": "user_id uuid primary key references auth.users on delete cascade default auth.uid(), data jsonb not null, updated_at timestamptz not null default now()",
    "profiles": "id uuid primary key references auth.users on delete cascade, name text not null default '', color text not null default '#f97316', created_at timestamptz not null default now()",
+   "registrations": "user_id uuid primary key references auth.users on delete cascade, confirmed_at timestamptz not null default now(), policy text not null default '' check (char_length(policy) <= 40), from_guest boolean not null default false",
    "usage_events": "install_id uuid not null, day date not null default current_date, event text not null check (event in ('active', 'onboarded', 'has_work', 'checked_in', 'connected')), primary key (install_id, day, event)",
    "ux_events": "install_id uuid not null, session_id uuid not null, seq integer not null check (seq between 0 and 100000), at timestamptz not null default now(), kind text not null check (kind in ('screen', 'click', 'dead_click', 'rage_click', 'step', 'error', 'timing', 'session', 'milestone')), name text not null check (name ~ '^[a-z0-9][a-z0-9_.:-]{0,79}$'), screen text check (screen is null or screen ~ '^[a-z0-9][a-z0-9_.:-]{0,79}$'), value integer check (value is null or value between 0 and 2000000000), primary key (install_id, session_id, seq)",
    "ux_quota": "day date not null default current_date, install_id uuid not null, n integer not null default 0, primary key (day, install_id)",

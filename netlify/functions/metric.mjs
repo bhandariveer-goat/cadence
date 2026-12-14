@@ -3,7 +3,10 @@
 // Anonymous usage data, sent by src/lib/metrics.js only when site.countUsage
 // is true in src/config.js. Three kinds of request, each with its own shape:
 //
-//   {id, event}            one of five words for a random install ID
+//   {id, event, day}       one of five words for a random install ID, and
+//                          the reporting day it is for (lib/metrics.js
+//                          reportDay; the database takes only today or
+//                          yesterday, and older copies send no day)
 //                          (active, onboarded, has_work, checked_in,
 //                          connected), or 'forget' to delete every row for
 //                          that ID. Stored by record_usage(), one row per ID,
@@ -38,7 +41,9 @@
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const EVENTS = new Set(['active', 'onboarded', 'has_work', 'checked_in', 'connected']);
 const KINDS = new Set(['screen', 'click', 'dead_click', 'rage_click', 'step', 'error', 'timing', 'session', 'milestone']);
-const STEPS = new Set(['signin:shown', 'signin:started', 'signin:submitted', 'signin:done']);
+// The way in (lib/metrics.js FUNNEL), and the older sign-up screen's four, which copies of
+// Cadence from before still send.
+const STEPS = new Set(['signin:shown', 'signin:started', 'signin:submitted', 'signin:done', 'auth:seen', 'auth:create', 'auth:typed', 'auth:sent', 'auth:made', 'auth:guest', 'auth:guest-made', 'auth:signin', 'auth:signed-in']);
 const NAME = /^[a-z0-9][a-z0-9_.:-]{0,79}$/;
 const BATCH = 50;
 const LIMIT = 12000;   // characters: 50 records with room to spare; anything larger is not one of ours
@@ -70,7 +75,7 @@ export function route(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
   if (Array.isArray(body.steps)) {
     const steps = body.steps;
-    if (Object.keys(body).length !== 1 || steps.length < 1 || steps.length > 4 || !steps.every((s) => STEPS.has(s))) return null;
+    if (Object.keys(body).length !== 1 || steps.length < 1 || steps.length > 10 || new Set(steps).size !== steps.length || !steps.every((s) => STEPS.has(s))) return null;
     return { fn: 'count_steps', args: { p_names: steps } };
   }
   const id = body.id;
@@ -83,10 +88,12 @@ export function route(body) {
     return events.length ? { fn: 'record_events', args: { p_id: id, p_session: body.session, p_events: events } } : { fn: null };
   }
   const event = body.event;
-  if (keys !== 'event,id') return null;
-  if (event === 'forget') return { fn: 'forget_usage', args: { p_id: id } };
-  if (typeof event === 'string' && EVENTS.has(event)) return { fn: 'record_usage', args: { p_id: id, p_event: event } };
-  return null;
+  if (keys !== 'event,id' && keys !== 'day,event,id') return null;
+  if (event === 'forget') return keys === 'event,id' ? { fn: 'forget_usage', args: { p_id: id } } : null;
+  if (typeof event !== 'string' || !EVENTS.has(event)) return null;
+  if (keys === 'event,id') return { fn: 'record_usage', args: { p_id: id, p_event: event } };
+  if (typeof body.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.day)) return null;
+  return { fn: 'record_usage', args: { p_id: id, p_event: event, p_day: body.day } };
 }
 
 export default async (req) => {

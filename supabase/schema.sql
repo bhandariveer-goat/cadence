@@ -20,9 +20,10 @@
 --             reaches their partners, and reaches a club only if it was made
 --             for that club. Sizes and daily counts are limited, so one
 --             account cannot crowd out or slow down everyone else.
--- Someone who is not signed in ("anon") can reach nothing but the visit
--- counter's function, and an anonymous account (for using the assistant with
--- only a name) can do nothing but be counted.
+-- Someone who is not signed in ("anon") can reach nothing but the counting
+-- functions. An anonymous account (a guest, or the hidden account of someone
+-- using the assistant with only a name) can keep its own week in
+-- planner_state and be counted, and nothing else: Crew needs an account.
 
 create extension if not exists pgcrypto;
 
@@ -298,46 +299,93 @@ create policy "leaders post updates" on club_posts for insert with check (
   from_user = (select auth.uid()) and club_id in (select id from clubs where leader = (select auth.uid())));
 
 -- ------------------------------------------------------- anonymous accounts
--- Someone using Cadence with only a name gets a hidden anonymous account
--- (Supabase's anonymous sign-in), only so the assistant's server function can
--- count their requests. Anonymous accounts use the same database role as
--- everyone else, so each table also gets a restrictive policy: whatever the
--- other policies allow, an anonymous account gets nothing. It cannot keep a
--- plan, a profile name, check-ins or anything in Crew. It can only be counted
--- by bump_agent_usage(), which runs with the database owner's rights.
+-- Supabase's anonymous sign-in makes two kinds of account here: a guest
+-- (Continue as Guest), whose week is saved in planner_state like an account's,
+-- and the hidden account of someone using Cadence with only a name, which only
+-- the assistant's server function uses, to count requests. Anonymous accounts
+-- use the same database role as everyone else, so every Crew table also gets a
+-- restrictive policy: whatever the other policies allow, only a registered
+-- account gets anything (registered_account, below). planner_state lets a
+-- guest keep its own row (see "planner sync").
 
 create or replace function anonymous_account() returns boolean
 language sql stable set search_path = public as $$
   select coalesce((auth.jwt() ->> 'is_anonymous')::boolean, false)
 $$;
 
+-- ----------------------------------------------------------- registering
+-- An account is registered once its owner has confirmed being 13 or older and
+-- agreed to the terms (the box on Create Account, or "One more step" after a
+-- first Google sign-in). Recorded here by complete_registration() only, never
+-- written by anyone directly. Signing in again never asks.
+create table if not exists registrations (
+  user_id uuid primary key references auth.users on delete cascade,
+  confirmed_at timestamptz not null default now(),
+  policy text not null default '' check (char_length(policy) <= 40),
+  from_guest boolean not null default false
+);
+alter table registrations enable row level security;
+drop policy if exists "see own registration" on registrations;
+create policy "see own registration" on registrations for select using (user_id = (select auth.uid()));
+
+-- Accounts that had an email before this table existed ticked the box in an
+-- older copy of Cadence, before their code was sent.
+insert into registrations (user_id, confirmed_at, policy, from_guest)
+select id, coalesce(email_confirmed_at, created_at), 'before', false from auth.users
+where not coalesce(is_anonymous, false) and email_confirmed_at is not null and created_at < '2026-12-14'
+on conflict (user_id) do nothing;
+
+-- Registered, for the rules on every table: an account that has confirmed, or
+-- one with an email (an older copy of Cadence asked for the box before it sent
+-- the code, but does not record it). Not a guest, and not an account Google
+-- made that has not answered "One more step".
+create or replace function registered_account() returns boolean
+language sql stable security definer set search_path = public as $$
+  select auth.uid() is not null and not coalesce((auth.jwt() ->> 'is_anonymous')::boolean, false) and (
+    exists (select 1 from registrations r where r.user_id = auth.uid())
+    or coalesce((auth.jwt() -> 'app_metadata' -> 'providers') ? 'email', false))
+$$;
+
+create or replace function complete_registration(p_policy text default '', p_from_guest boolean default false) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in'; end if;
+  -- The account as it is now, not as the token says: a guest's token says
+  -- "anonymous" for an hour after the guest got an email.
+  if coalesce((select is_anonymous from auth.users where id = auth.uid()), true) then
+    raise exception 'Add an email or Google to this guest week first.';
+  end if;
+  insert into registrations (user_id, policy, from_guest) values (auth.uid(), left(coalesce(p_policy, ''), 40), coalesce(p_from_guest, false))
+  on conflict (user_id) do nothing;
+end $$;
+
 drop policy if exists "not for anonymous accounts" on profiles;
 create policy "not for anonymous accounts" on profiles as restrictive to authenticated
-  using (not (select anonymous_account())) with check (not (select anonymous_account()));
+  using ((select registered_account())) with check ((select registered_account()));
 drop policy if exists "not for anonymous accounts" on partnerships;
 create policy "not for anonymous accounts" on partnerships as restrictive to authenticated
-  using (not (select anonymous_account())) with check (not (select anonymous_account()));
+  using ((select registered_account())) with check ((select registered_account()));
 drop policy if exists "not for anonymous accounts" on invites;
 create policy "not for anonymous accounts" on invites as restrictive to authenticated
-  using (not (select anonymous_account())) with check (not (select anonymous_account()));
+  using ((select registered_account())) with check ((select registered_account()));
 drop policy if exists "not for anonymous accounts" on clubs;
 create policy "not for anonymous accounts" on clubs as restrictive to authenticated
-  using (not (select anonymous_account())) with check (not (select anonymous_account()));
+  using ((select registered_account())) with check ((select registered_account()));
 drop policy if exists "not for anonymous accounts" on club_members;
 create policy "not for anonymous accounts" on club_members as restrictive to authenticated
-  using (not (select anonymous_account())) with check (not (select anonymous_account()));
+  using ((select registered_account())) with check ((select registered_account()));
 drop policy if exists "not for anonymous accounts" on checkins;
 create policy "not for anonymous accounts" on checkins as restrictive to authenticated
-  using (not (select anonymous_account())) with check (not (select anonymous_account()));
+  using ((select registered_account())) with check ((select registered_account()));
 drop policy if exists "not for anonymous accounts" on kudos;
 create policy "not for anonymous accounts" on kudos as restrictive to authenticated
-  using (not (select anonymous_account())) with check (not (select anonymous_account()));
+  using ((select registered_account())) with check ((select registered_account()));
 drop policy if exists "not for anonymous accounts" on nudges;
 create policy "not for anonymous accounts" on nudges as restrictive to authenticated
-  using (not (select anonymous_account())) with check (not (select anonymous_account()));
+  using ((select registered_account())) with check ((select registered_account()));
 drop policy if exists "not for anonymous accounts" on club_posts;
 create policy "not for anonymous accounts" on club_posts as restrictive to authenticated
-  using (not (select anonymous_account())) with check (not (select anonymous_account()));
+  using ((select registered_account())) with check ((select registered_account()));
 -- planner_state gets the same policy where that table is made, further down:
 -- a policy on a table that does not exist yet stops a first run of this file.
 
@@ -607,10 +655,34 @@ drop policy if exists "update own plan" on planner_state;
 create policy "update own plan" on planner_state for update using (user_id = (select auth.uid())) with check (user_id = (select auth.uid()));
 drop policy if exists "delete own plan" on planner_state;
 create policy "delete own plan" on planner_state for delete using (user_id = (select auth.uid()));
--- An anonymous account (see "anonymous accounts" above) keeps no plan.
+-- A guest (an anonymous account, Continue as Guest) keeps its own week here
+-- like an account does. An account Google made that has not yet confirmed
+-- 13 or older keeps nothing until it does.
 drop policy if exists "not for anonymous accounts" on planner_state;
-create policy "not for anonymous accounts" on planner_state as restrictive to authenticated
-  using (not (select anonymous_account())) with check (not (select anonymous_account()));
+drop policy if exists "guests and registered accounts" on planner_state;
+create policy "guests and registered accounts" on planner_state as restrictive to authenticated
+  using ((select anonymous_account()) or (select registered_account())) with check ((select anonymous_account()) or (select registered_account()));
+
+-- A guest costs nothing to make, so a guest's week is held to a smaller size,
+-- and the number of new guest weeks in a day is capped, so made-up guests
+-- cannot fill the database. Unused guests are tidied away now and then.
+create or replace function guest_plan_limits() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if coalesce((select is_anonymous from auth.users where id = new.user_id), false) then
+    if pg_column_size(new.data) > 1000000 then
+      raise exception 'That is larger than a guest week can save. Create an account to keep a week this large.';
+    end if;
+    if tg_op = 'INSERT' and (select count(*) from auth.users u where u.is_anonymous and u.created_at > now() - interval '1 day'
+                              and exists (select 1 from planner_state p where p.user_id = u.id)) >= 3000 then
+      raise exception 'Too many guest weeks were started today. Yours is safe in this browser; try again tomorrow, or create an account.';
+    end if;
+    if random() < 0.02 then perform tidy_accounts(); end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists planner_state_guest_limits on planner_state;
+create trigger planner_state_guest_limits before insert or update on planner_state for each row execute function guest_plan_limits();
 
 -- ----------------------------------------------------- assistant rate limit
 -- netlify/functions/agent.mjs calls bump_agent_usage() with the student's own
@@ -670,6 +742,25 @@ create table if not exists agent_usage_tickets (
 );
 alter table agent_usage_tickets enable row level security;
 
+-- Guests (anonymous accounts) nobody uses any more: 180 days after the last
+-- use for a guest with a week saved, 30 days for one without (the hidden
+-- account of someone using the assistant with only a name). Supabase does not
+-- remove them itself. "Use" is the latest of signing in, renewing a session
+-- and saving: Supabase leaves last_sign_in_at alone when a session is renewed,
+-- so on its own it would remove guests who open Cadence every day. Only
+-- anonymous accounts, never one with an email or Google. A browser whose guest
+-- was removed still has its week, and saves it to a new guest.
+create or replace function tidy_accounts() returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  delete from auth.users u
+  where u.is_anonymous and u.id is distinct from auth.uid()
+    and greatest(u.created_at, u.last_sign_in_at,
+          (select max(greatest(s.updated_at, s.refreshed_at at time zone 'UTC')) from auth.sessions s where s.user_id = u.id),
+          (select max(p.updated_at) from planner_state p where p.user_id = u.id))
+      < now() - case when exists (select 1 from planner_state p where p.user_id = u.id) then interval '180 days' else interval '30 days' end;
+end $$;
+
 drop function if exists bump_agent_usage();
 create or replace function bump_agent_usage(is_step boolean default false)
 returns table (mine int, total bigint, cap int, anon_account boolean, anon_total bigint, steps_ok boolean, ticket uuid)
@@ -683,16 +774,13 @@ declare
 begin
   if auth.uid() is null then raise exception 'not signed in'; end if;
   -- Housekeeping about once in a hundred requests rather than on every one:
-  -- counts and tickets from earlier days, and anonymous accounts nobody has
-  -- used for 30 days (Supabase does not remove those itself; a browser whose
-  -- account was removed simply gets a new one).
+  -- counts and tickets from earlier days, and guests nobody has used for a
+  -- long time (tidy_accounts).
   if random() < 0.01 then
     delete from agent_usage where day < today - 1;
     delete from agent_usage_total where day < today - 7;
     delete from agent_usage_tickets where at < now() - interval '1 hour';
-    delete from auth.users
-    where is_anonymous and id <> auth.uid()
-      and coalesce(last_sign_in_at, created_at) < now() - interval '30 days';
+    perform tidy_accounts();
   end if;
 
   -- The day's row is made if it is not there, then locked while it is read,
@@ -827,6 +915,14 @@ end $$;
 -- abuse is that a request can only add one of five words for one ID for one
 -- day, and that the table is capped per day.
 
+-- Cadence's reporting day: a calendar day in Pacific time, the same day the
+-- assistant's limit uses. Before December 13, 2026 the counts used the UTC day,
+-- which starts at 4pm in California; those rows are kept as they were.
+create or replace function report_day(at timestamptz default now()) returns date
+language sql stable set search_path = public as $$
+  select (at at time zone 'America/Los_Angeles')::date
+$$;
+
 create table if not exists usage_events (
   install_id uuid not null,
   day date not null default current_date,
@@ -834,11 +930,17 @@ create table if not exists usage_events (
   primary key (install_id, day, event)
 );
 create index if not exists usage_events_day_event on usage_events (day, event);
+alter table usage_events alter column day set default report_day();
 
 alter table usage_events enable row level security;
 
-create or replace function record_usage(p_id uuid, p_event text) returns void
+-- The day is the one the browser counted it for (lib/metrics.js reportDay),
+-- which may be yesterday for a count sent just after midnight; any other day,
+-- or none (older copies), is today.
+drop function if exists record_usage(uuid, text);
+create or replace function record_usage(p_id uuid, p_event text, p_day date default null) returns void
 language plpgsql security definer set search_path = public as $$
+declare d date := case when p_day between report_day() - 1 and report_day() then p_day else report_day() end;
 begin
   if p_id is null then raise exception 'no id'; end if;
   if p_event not in ('active', 'onboarded', 'has_work', 'checked_in', 'connected') then raise exception 'bad event'; end if;
@@ -852,9 +954,9 @@ begin
   -- IDs cannot fill the database: about 20,000 a day is 4,000 people using
   -- Cadence that day. Raise both if Cadence grows past them.
   if (select reltuples from pg_class where oid = 'public.usage_events'::regclass) >= 500000 then return; end if;
-  if (select count(*) from usage_events u where u.day = current_date) >= 20000 then return; end if;
+  if (select count(*) from usage_events u where u.day = d) >= 20000 then return; end if;
 
-  insert into usage_events (install_id, day, event) values (p_id, current_date, p_event) on conflict do nothing;
+  insert into usage_events (install_id, day, event) values (p_id, d, p_event) on conflict do nothing;
 end $$;
 
 -- Someone who turns usage counts off, or deletes their data, takes their rows
@@ -954,6 +1056,12 @@ begin
     insert into ux_quota as q (day, install_id, n) values (current_date, p_id, added), (current_date, everyone, added)
     on conflict (day, install_id) do update set n = q.n + excluded.n;
   end if;
+
+  -- A visit starting is use that day, so an install with a visit on a day is
+  -- always counted active that day, even when its own count did not arrive.
+  if exists (select 1 from jsonb_array_elements(p_events) e where jsonb_typeof(e) = 'object' and e ->> 'k' = 'session' and e ->> 'n' = 'start') then
+    perform record_usage(p_id, 'active', report_day());
+  end if;
 end $$;
 
 
@@ -964,21 +1072,28 @@ end $$;
 
 create table if not exists funnel_counts (
   day date not null default current_date,
-  name text not null check (name in ('signin:shown', 'signin:started', 'signin:submitted', 'signin:done')),
+  name text not null,
   count integer not null default 0,
   primary key (day, name)
 );
 alter table funnel_counts enable row level security;
+alter table funnel_counts alter column day set default report_day();
+-- The names: the sign-up screen's four (copies of Cadence before Dec 13, 2026,
+-- once per page load), and the way in (once per browser in 30 days).
+alter table funnel_counts drop constraint if exists funnel_counts_name_check;
+alter table funnel_counts add constraint funnel_counts_name_check check (name in ('signin:shown', 'signin:started', 'signin:submitted', 'signin:done',
+  'auth:seen', 'auth:create', 'auth:typed', 'auth:sent', 'auth:made', 'auth:guest', 'auth:guest-made', 'auth:signin', 'auth:signed-in'));
 
 create or replace function count_steps(p_names text[]) returns void
 language plpgsql security definer set search_path = public as $$
 declare s text;
 begin
-  if p_names is null or coalesce(array_length(p_names, 1), 0) not between 1 and 4 then raise exception 'bad steps'; end if;
+  if p_names is null or coalesce(array_length(p_names, 1), 0) not between 1 and 10 then raise exception 'bad steps'; end if;
   delete from funnel_counts where day < current_date - 400;
   foreach s in array p_names loop
-    if s is null or s not in ('signin:shown', 'signin:started', 'signin:submitted', 'signin:done') then raise exception 'bad step'; end if;
-    insert into funnel_counts as f (day, name, count) values (current_date, s, 1)
+    if s is null or s not in ('signin:shown', 'signin:started', 'signin:submitted', 'signin:done',
+                             'auth:seen', 'auth:create', 'auth:typed', 'auth:sent', 'auth:made', 'auth:guest', 'auth:guest-made', 'auth:signin', 'auth:signed-in') then raise exception 'bad step'; end if;
+    insert into funnel_counts as f (day, name, count) values (report_day(), s, 1)
     on conflict (day, name) do update set count = f.count + 1 where f.count < 1000000;
   end loop;
 end $$;
@@ -1006,62 +1121,111 @@ create or replace function insights(p_days integer default 30) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   d integer := least(greatest(coalesce(p_days, 30), 1), 180);
+  tz constant text := 'America/Los_Angeles';
+  today date := report_day();
+  first_day date;
   since timestamptz;
 begin
   if auth.uid() is null or not exists (select 1 from owners where user_id = auth.uid()) then
     raise exception 'not allowed';
   end if;
-  since := now() - make_interval(days => d);
+  -- The last d calendar days in Pacific time, today included, for every
+  -- section: the counts by their day, the records by when they arrived.
+  first_day := today - (d - 1);
+  since := first_day::timestamp at time zone tz;
 
   return jsonb_build_object(
     'days', d,
+    'today', today,
+    'first_day', first_day,
+    'time_zone', tz,
+    -- Counts were dated by the UTC day (which starts at 4pm Pacific) until this date.
+    'pacific_from', '2026-12-13',
 
-    'overview', (select to_jsonb(q) from (
-      select count(distinct install_id) as installs,
-        count(distinct install_id) filter (where day = current_date) as active_today,
-        count(distinct install_id) filter (where day >= current_date - 6) as active_7_days,
-        count(distinct install_id) filter (where day >= current_date - 29) as active_30_days
+    -- People with an account, from the sign-in service itself: not the
+    -- installs below, which are anonymous and carry no account. Registered: an
+    -- email confirmed or the 13-or-older step recorded. Unfinished: an email
+    -- typed whose code was never entered, or a first Google sign-in that never
+    -- confirmed. Guests: anonymous accounts holding a week. Hidden: anonymous
+    -- accounts with no week (the assistant's, for someone with only a name).
+    'accounts', (select to_jsonb(q) from (
+      with a as (
+        select u.id, u.created_at, coalesce(u.is_anonymous, false) as anon,
+          not coalesce(u.is_anonymous, false) and (u.email_confirmed_at is not null or exists (select 1 from registrations r where r.user_id = u.id)) as registered,
+          exists (select 1 from auth.identities i where i.user_id = u.id and i.provider = 'google') as google,
+          exists (select 1 from planner_state p where p.user_id = u.id) as has_plan
+        from auth.users u)
+      select count(*) filter (where registered)::integer as registered,
+        count(*) filter (where registered and created_at >= since)::integer as registered_in_range,
+        count(*) filter (where registered and has_plan)::integer as registered_with_plan,
+        count(*) filter (where registered and google)::integer as with_google,
+        (select count(*) from registrations r where r.from_guest and r.confirmed_at >= since)::integer as from_guest_in_range,
+        count(*) filter (where not anon and not registered)::integer as unfinished,
+        count(*) filter (where anon and has_plan)::integer as guests,
+        count(*) filter (where anon and has_plan and created_at >= since)::integer as guests_in_range,
+        count(*) filter (where anon and not has_plan)::integer as hidden
+      from a) q),
+
+    -- Installs: browsers with usage data on (an ID each). Active: an "active"
+    -- count for that reporting day. Turned off, or signed out of, an install
+    -- and its rows are gone, so it is in none of these.
+    'installs', (select to_jsonb(q) from (
+      select count(distinct install_id)::integer as ever,
+        count(distinct install_id) filter (where day = today)::integer as today,
+        count(distinct install_id) filter (where day >= today - 6)::integer as days_7,
+        count(distinct install_id) filter (where day >= today - 29)::integer as days_30,
+        count(distinct install_id) filter (where day >= first_day)::integer as in_range
       from usage_events where event = 'active') q),
 
-    -- How many accounts there are: counts only, and not tied to the anonymous
-    -- installs above (those carry a random ID that is not an account).
-    'accounts', (select to_jsonb(q) from (
-      select count(*)::integer as total,
-        count(*) filter (where not coalesce(is_anonymous, false))::integer as with_email,
-        count(*) filter (where coalesce(is_anonymous, false))::integer as name_only,
-        count(*) filter (where created_at >= now() - interval '7 days')::integer as made_7_days,
-        count(*) filter (where created_at >= since)::integer as made_in_period,
-        (select count(*) from planner_state)::integer as with_saved_plan
-      from auth.users) q),
-
+    -- Each day: installs active, and visits started (a visit counts once, on the day it started).
     'daily', (select coalesce(jsonb_agg(to_jsonb(q) order by q.day), '[]'::jsonb) from (
+      with v as (select report_day(at) as day, count(distinct (install_id, session_id))::integer as visits
+                 from ux_events where kind = 'session' and name = 'start' and at >= since group by 1)
       select g.day::date as day,
-        (select count(distinct u.install_id) from usage_events u where u.event = 'active' and u.day = g.day::date) as active
-      from generate_series(current_date - (d - 1), current_date, interval '1 day') g(day)) q),
+        (select count(distinct u.install_id) from usage_events u where u.event = 'active' and u.day = g.day::date)::integer as active,
+        coalesce((select v.visits from v where v.day = g.day::date), 0) as visits
+      from generate_series(first_day, today, interval '1 day') g(day)) q),
 
+    -- Of the installs whose day N is over, how many were active exactly N days
+    -- after their first active day. Too new: day N is today or later.
     'retention', (select coalesce(jsonb_agg(to_jsonb(q) order by q.after_days), '[]'::jsonb) from (
       with first_seen as (select install_id, min(day) as d0 from usage_events where event = 'active' group by install_id)
       select n.after_days,
-        count(*) filter (where f.d0 <= current_date - n.after_days) as installs,
-        count(*) filter (where f.d0 <= current_date - n.after_days and exists (
-          select 1 from usage_events a where a.install_id = f.install_id and a.event = 'active' and a.day = f.d0 + n.after_days)) as came_back
+        count(*) filter (where f.d0 + n.after_days < today)::integer as installs,
+        count(*) filter (where f.d0 + n.after_days < today and exists (
+          select 1 from usage_events a where a.install_id = f.install_id and a.event = 'active' and a.day = f.d0 + n.after_days))::integer as came_back,
+        count(*) filter (where f.d0 + n.after_days >= today)::integer as too_new
       from first_seen f cross join (values (1), (7), (30)) n(after_days)
       group by n.after_days) q),
 
+    -- The way in: browsers, each counted at most once per step in 30 days.
     'signup', (select coalesce(jsonb_agg(to_jsonb(q) order by q.step_order), '[]'::jsonb) from (
+      select name, sum(count)::integer as browsers,
+        array_position(array['auth:seen', 'auth:create', 'auth:typed', 'auth:sent', 'auth:made', 'auth:guest', 'auth:guest-made', 'auth:signin', 'auth:signed-in'], name) as step_order
+      from funnel_counts where day >= first_day and name like 'auth:%' group by name) q),
+    -- The older sign-up screen's counts: page loads, not people, with sign-ins mixed in.
+    'signup_before', (select coalesce(jsonb_agg(to_jsonb(q) order by q.step_order), '[]'::jsonb) from (
       select name, sum(count)::integer as times,
-        case name when 'signin:shown' then 1 when 'signin:started' then 2 when 'signin:submitted' then 3 else 4 end as step_order
-      from funnel_counts where day >= current_date - (d - 1) group by name) q),
+        array_position(array['signin:shown', 'signin:started', 'signin:submitted', 'signin:done'], name) as step_order
+      from funnel_counts where day >= first_day and name like 'signin:%' group by name) q),
 
-    'setup', (select coalesce(jsonb_agg(to_jsonb(q) order by q.installs desc, q.name), '[]'::jsonb) from (
+    -- Setup. Finished here: the setup screens were gone through in this
+    -- install. Arrived set up: the week was set up elsewhere (signing in on a
+    -- second browser), said so by newer copies, and for older records a
+    -- finished-setup count with no setup here.
+    'setup', (select to_jsonb(q) from (
+      with s as (select install_id, bool_or(name = 'setup:start') as started, bool_or(name = 'setup:done') as finished, bool_or(name = 'setup:arrived') as arrived
+                 from ux_events where kind = 'step' and name like 'setup:%' and at >= since group by install_id),
+           m as (select distinct install_id from ux_events where kind = 'milestone' and name = 'onboarded' and at >= since)
+      select (select count(*) from s where started)::integer as started,
+        (select count(*) from s where finished)::integer as finished_here,
+        ((select count(*) from s where arrived and not finished) + (select count(*) from m where m.install_id not in (select install_id from s)))::integer as arrived,
+        (select round(percentile_cont(0.5) within group (order by value)::numeric, 0) from ux_events where kind = 'step' and name = 'setup:done' and at >= since) as median_seconds,
+        (select round(percentile_cont(0.9) within group (order by value)::numeric, 0) from ux_events where kind = 'step' and name = 'setup:done' and at >= since) as p90_seconds
+      ) q),
+    'setup_steps', (select coalesce(jsonb_agg(to_jsonb(q) order by q.installs desc, q.name), '[]'::jsonb) from (
       select name, count(distinct install_id)::integer as installs
       from ux_events where kind = 'step' and name like 'setup:%' and at >= since group by name) q),
-
-    'setup_time', (select to_jsonb(q) from (
-      select count(*)::integer as finished,
-        round(percentile_cont(0.5) within group (order by value)::numeric, 0) as median_seconds,
-        round(percentile_cont(0.9) within group (order by value)::numeric, 0) as slowest_tenth_seconds
-      from ux_events where kind = 'step' and name = 'setup:done' and at >= since) q),
 
     'tour', (select to_jsonb(q) from (
       select count(distinct install_id) filter (where name = 'tour:shown')::integer as shown,
@@ -1073,6 +1237,7 @@ begin
       select (value + 1)::integer as stop, count(*)::integer as times
       from ux_events where kind = 'step' and name = 'tour:skip' and value is not null and at >= since group by value) q),
 
+    -- Screen stays: one continuous period on a screen while the page shows.
     'screens', (select coalesce(jsonb_agg(to_jsonb(q) order by q.total_minutes desc), '[]'::jsonb) from (
       select name as screen,
         round(sum(value) / 60000.0, 1) as total_minutes,
@@ -1114,18 +1279,32 @@ begin
     'speed', (select coalesce(jsonb_agg(to_jsonb(q) order by q.times desc, q.what), '[]'::jsonb) from (
       select name as what, count(*)::integer as times,
         round(percentile_cont(0.5) within group (order by value)::numeric, 0) as median_ms,
-        round(percentile_cont(0.9) within group (order by value)::numeric, 0) as slowest_tenth_ms
+        round(percentile_cont(0.9) within group (order by value)::numeric, 0) as p90_ms
       from ux_events where kind = 'timing' and value is not null and at >= since group by name order by count(*) desc, name limit 15) q),
 
+    -- Time to a first win, for installs that went through setup here only:
+    -- one that arrived with a week set up elsewhere did not earn its wins here.
     'value', (select coalesce(jsonb_agg(to_jsonb(q) order by q.installs desc, q.milestone), '[]'::jsonb) from (
       select name as milestone, count(*)::integer as installs,
         round((percentile_cont(0.5) within group (order by value) / 60.0)::numeric, 1) as median_minutes
-      from ux_events where kind = 'milestone' and value is not null and at >= since group by name) q),
+      from ux_events e where kind = 'milestone' and value is not null and at >= since
+        and exists (select 1 from ux_events s where s.install_id = e.install_id and s.kind = 'step' and s.name = 'setup:start')
+      group by name) q),
 
+    -- Visits that started in the range. Length: the largest "so far" a visit
+    -- sent, or, for one that sent none, its screen stays added up; unknown if neither.
     'visits', (select to_jsonb(q) from (
-      select count(*)::integer as visits, count(distinct install_id)::integer as installs,
-        round((percentile_cont(0.5) within group (order by value) / 60000.0)::numeric, 1) as median_minutes
-      from ux_events where kind = 'session' and name = 'end' and value is not null and at >= since) q),
+      with v as (
+        select install_id, session_id,
+          min(at) filter (where kind = 'session' and name = 'start') as started,
+          coalesce(max(value) filter (where kind = 'session' and name = 'end'), sum(value) filter (where kind = 'screen')) as length_ms
+        from ux_events where at >= since group by install_id, session_id)
+      select count(*) filter (where started is not null)::integer as visits,
+        count(distinct install_id) filter (where started is not null)::integer as installs,
+        count(*) filter (where started is not null and report_day(started) = today)::integer as today,
+        count(*) filter (where started is not null and length_ms is not null)::integer as known_length,
+        round((percentile_cont(0.5) within group (order by length_ms) filter (where started is not null) / 60000.0)::numeric, 1) as median_minutes
+      from v) q),
 
     'stops', (select coalesce(jsonb_agg(to_jsonb(q) order by q.installs desc, q.last_screen), '[]'::jsonb) from (
       with last_seen as (
@@ -1178,10 +1357,31 @@ drop trigger if exists profiles_hand_over on profiles;
 create trigger profiles_hand_over before delete on profiles
   for each row execute function hand_over_clubs();
 
-create or replace function delete_my_account() returns void
+-- It deletes only when asked with the word DELETE, which only the deletion
+-- screen sends (views/manage.js), and, for an account, only within ten
+-- minutes of signing in: the token's "amr" says when its owner last showed
+-- who they are (a password, a code, Google), and renewing a session does not
+-- move it. A guest has nothing to sign in with again, so only the word is
+-- asked. Being one statement, it happens completely or not at all.
+drop function if exists delete_my_account();
+create or replace function delete_my_account(confirmation text default null) returns void
 language plpgsql security definer set search_path = public as $$
+declare guest boolean; latest bigint;
 begin
   if auth.uid() is null then raise exception 'not signed in'; end if;
+  if confirmation is distinct from 'DELETE' then
+    raise exception 'Deleting an account now has to be confirmed by typing DELETE. Reload Cadence, or update the extension, and try again.';
+  end if;
+  select coalesce(u.is_anonymous, false) into guest from auth.users u where u.id = auth.uid();
+  if not found then return; end if;              -- already gone: the answer was lost the first time
+  if not guest then
+    select max((e ->> 'timestamp')::bigint) into latest
+    from jsonb_array_elements(case when jsonb_typeof(auth.jwt() -> 'amr') = 'array' then auth.jwt() -> 'amr' else '[]'::jsonb end) e
+    where jsonb_typeof(e) = 'object' and coalesce(e ->> 'timestamp', '') ~ '^[0-9]{1,12}$';
+    if latest is null or latest < extract(epoch from now()) - 600 then
+      raise exception 'Sign in again to delete your account. It has to be within ten minutes of signing in.';
+    end if;
+  end if;
   -- Also here for an account with no profile, which the trigger never sees.
   delete from join_attempts where user_id = auth.uid();
   delete from auth.users where id = auth.uid();
@@ -1198,7 +1398,7 @@ grant usage on schema public to anon, authenticated;
 -- tables were made (many projects grant every new table to everyone and
 -- leave the rest to the policies). Nothing at all is for someone not signed in.
 revoke all on profiles, partnerships, invites, clubs, club_members, checkins, kudos, nudges, club_posts,
-  planner_state, agent_usage, agent_usage_total, agent_usage_tickets, join_attempts, visit_counts, usage_events, ux_events, ux_quota, funnel_counts, owners, partner_overview from anon, authenticated;
+  planner_state, registrations, agent_usage, agent_usage_total, agent_usage_tickets, join_attempts, visit_counts, usage_events, ux_events, ux_quota, funnel_counts, owners, partner_overview from anon, authenticated;
 
 -- Signed in: the tables the app reads and writes, and only in the ways it does.
 grant select, insert, update on profiles to authenticated;
@@ -1219,6 +1419,7 @@ grant delete on nudges to authenticated;                            -- its recip
 grant select on club_posts to authenticated;
 grant insert (club_id, text) on club_posts to authenticated;
 grant select, insert, update, delete on planner_state to authenticated;
+grant select on registrations to authenticated;                      -- written only by complete_registration()
 grant select on partner_overview to authenticated;
 
 -- agent_usage (and its totals and tickets), join_attempts, visit_counts and
@@ -1232,20 +1433,20 @@ grant select on partner_overview to authenticated;
 revoke execute on function
   my_club_ids(), is_connected(uuid), may_nudge(uuid), accept_invite(text), create_club(text, text, jsonb), join_club(text), rotate_club_code(uuid), leave_club(uuid),
   club_members_progress(uuid, timestamptz), my_club_overview(timestamptz),
-  bump_agent_usage(boolean), refund_agent_usage(uuid), delete_my_account(), count_visit(text, text, text), record_usage(uuid, text), forget_usage(uuid), record_events(uuid, uuid, jsonb), count_steps(text[]), insights(integer), handle_new_user(), club_sessions(jsonb),
-  limit_per_day(), anonymous_account(), hand_over_clubs()
+  bump_agent_usage(boolean), refund_agent_usage(uuid), delete_my_account(text), count_visit(text, text, text), record_usage(uuid, text, date), forget_usage(uuid), record_events(uuid, uuid, jsonb), count_steps(text[]), insights(integer), handle_new_user(), club_sessions(jsonb), report_day(timestamptz),
+  limit_per_day(), anonymous_account(), hand_over_clubs(), registered_account(), complete_registration(text, boolean), tidy_accounts(), guest_plan_limits()
   from public, anon, authenticated;
 
 grant execute on function
   my_club_ids(), is_connected(uuid), may_nudge(uuid), accept_invite(text), create_club(text, text, jsonb), join_club(text), rotate_club_code(uuid), leave_club(uuid),
   club_members_progress(uuid, timestamptz), my_club_overview(timestamptz),
-  bump_agent_usage(boolean), refund_agent_usage(uuid), delete_my_account(), anonymous_account(), insights(integer)
+  bump_agent_usage(boolean), refund_agent_usage(uuid), delete_my_account(text), anonymous_account(), registered_account(), complete_registration(text, boolean), insights(integer)
   to authenticated;
 
 -- The visit counter and the usage counts are the only things a visitor without
 -- an account can call.
 grant execute on function count_visit(text, text, text) to anon, authenticated;
-grant execute on function record_usage(uuid, text), forget_usage(uuid) to anon, authenticated;
+grant execute on function record_usage(uuid, text, date), forget_usage(uuid) to anon, authenticated;
 grant execute on function record_events(uuid, uuid, jsonb), count_steps(text[]) to anon, authenticated;
 
 -- Tell the API to look again, so the grants and functions above are in
