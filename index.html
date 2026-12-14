@@ -41,6 +41,7 @@
   </nav>
   <div class="actions">
     <a class="btn plain small" href="/app.html?start=signin">Sign In</a>
+    <a class="btn primary small" href="/app.html?start=create">Create Account</a>
   </div>
 </div></header>
 
@@ -75,6 +76,7 @@
         <button type="button" class="btn plain small" data-ev-reset hidden>Start over</button>
       </div>
     </div>
+    <div class="ev-layout">
     <div class="ev-frame">
       <div class="ev-head">
         <p>Live demo with a made up student, Sam. Press a change and the week replans.</p>
@@ -92,10 +94,10 @@
       <li class="ev-item k-work tall" data-who="work:calc" data-at="1050" style="--at:180;--len:60"><span class="ev-what">Calculus problem set 4.2</span><span class="ev-time">5:30pm</span><span class="ev-len">1h</span><span class="ev-when">5:30pm · 1h</span></li></ol></li><li class="ev-col"><p class="ev-dayhead"><span class="ev-day">Tuesday</span><span class="ev-due">1 due</span></p><ol class="ev-items">
       <li class="ev-item k-school short" data-who="school" data-at="1920" style="--at:0;--len:30"><span class="ev-what">School</span><span class="ev-time">until 3pm</span><span class="ev-len">7h</span><span class="ev-when">until 3pm</span></li>
       <li class="ev-item k-activity" data-who="goal:essay" data-at="2360" style="--at:50;--len:45"><span class="ev-what">College essay</span><span class="ev-time">3:20pm</span><span class="ev-len">45m</span><span class="ev-when">3:20pm · 45m</span></li>
-      <li class="ev-item k-work short" data-who="work:spanish" data-at="2415" style="--at:105;--len:25"><span class="ev-what">Spanish quiz</span><span class="ev-time">4:15pm</span><span class="ev-len">25m</span><span class="ev-when">4:15pm · 25m</span></li></ol></li><li class="ev-col"><p class="ev-dayhead"><span class="ev-day">Wednesday</span><span class="ev-due ev-load">1h</span></p><ol class="ev-items">
+      <li class="ev-item k-work short" data-who="work:spanish" data-at="2415" style="--at:105;--len:25"><span class="ev-what">Study for Spanish test</span><span class="ev-time">4:15pm</span><span class="ev-len">25m</span><span class="ev-when">4:15pm · 25m</span></li></ol></li><li class="ev-col"><p class="ev-dayhead"><span class="ev-day">Wednesday</span><span class="ev-due ev-load">1h</span></p><ol class="ev-items">
       <li class="ev-item k-school short" data-who="school" data-at="3360" style="--at:0;--len:30"><span class="ev-what">School</span><span class="ev-time">until 3pm</span><span class="ev-len">7h</span><span class="ev-when">until 3pm</span></li>
       <li class="ev-item k-activity tall" data-who="fixed:Basketball practice" data-at="3810" style="--at:60;--len:120"><span class="ev-what">Basketball practice</span><span class="ev-time">3:30pm</span><span class="ev-len">2h</span><span class="ev-when">3:30pm to 5:30pm</span></li>
-      <li class="ev-item k-work short" data-who="work:spanish" data-at="3930" style="--at:180;--len:20"><span class="ev-what">Spanish quiz</span><span class="ev-time">5:30pm</span><span class="ev-len">20m</span><span class="ev-when">5:30pm · 20m</span></li>
+      <li class="ev-item k-work short" data-who="work:spanish" data-at="3930" style="--at:180;--len:20"><span class="ev-what">Study for Spanish test</span><span class="ev-time">5:30pm</span><span class="ev-len">20m</span><span class="ev-when">5:30pm · 20m</span></li>
       <li class="ev-item k-work" data-who="work:log" data-at="3960" style="--at:210;--len:40"><span class="ev-what">Robotics build log</span><span class="ev-time">6pm</span><span class="ev-len">40m</span><span class="ev-when">6pm · 40m</span></li></ol></li><li class="ev-col"><p class="ev-dayhead"><span class="ev-day">Thursday</span><span class="ev-due">1 due</span></p><ol class="ev-items">
       <li class="ev-item k-school short" data-who="school" data-at="4800" style="--at:0;--len:30"><span class="ev-what">School</span><span class="ev-time">until 3pm</span><span class="ev-len">7h</span><span class="ev-when">until 3pm</span></li>
       <li class="ev-item k-event tall" data-who="fixed:Robotics meeting" data-at="5250" style="--at:60;--len:90"><span class="ev-tags"><small class="ev-from">From email</small></span><span class="ev-what">Robotics meeting</span><span class="ev-time">3:30pm</span><span class="ev-len">1h 30m</span><span class="ev-when">3:30pm · From email</span></li>
@@ -103,11 +105,27 @@
       <li class="ev-item k-school short" data-who="school" data-at="6240" style="--at:0;--len:30"><span class="ev-what">School</span><span class="ev-time">until 3pm</span><span class="ev-len">7h</span><span class="ev-when">until 3pm</span></li>
       <li class="ev-item k-activity" data-who="goal:essay" data-at="6680" style="--at:50;--len:45"><span class="ev-what">College essay</span><span class="ev-time">3:20pm</span><span class="ev-len">45m</span><span class="ev-when">3:20pm · 45m</span></li></ol></li></ol></div><!-- /evening:week --></div>
     </div>
-    <p class="ev-status" data-ev-status role="status"></p>
-    <div class="ev-changed" data-ev-changed hidden>
-      <h3 id="what-changed">What changed</h3>
-      <ul></ul>
+    <div class="ev-side">
+      <div class="ev-how">
+        <h3 id="how-cadence-planned-it">How Cadence planned Sam&rsquo;s week</h3>
+        <ul>
+          <li class="k-activity"><b>You add what you do outside class.</b> Sam put in school hours, a 10:30pm bedtime, basketball practice on Mondays and Wednesdays, and two 45-minute sessions a week on a college essay.</li>
+          <li class="k-work"><b>Canvas brings in the homework.</b> Connect Canvas and assignments arrive with their due dates, like a calculus problem set due tomorrow at 8am.</li>
+          <li class="k-event"><b>Your calendar and email add events.</b> Paste a calendar link and its events block their time. In the Chrome extension, connect Gmail and Cadence finds events in your email, like the robotics meeting the captain emailed Sam about.</li>
+          <li><b>Cadence fits the work around all of it.</b> Each assignment goes into free time before it&rsquo;s due, and Sam&rsquo;s work stops 30 minutes before bed.</li>
+          <li><b>When something changes, it plans again.</b> Press a change above the week to watch it happen.</li>
+        </ul>
+      </div>
+      <div class="ev-pop" data-ev-changed role="dialog" aria-labelledby="what-changed" hidden>
+        <div class="ev-pop-head">
+          <h3 id="what-changed">What changed</h3>
+          <button type="button" class="btn plain small" data-ev-close>Close</button>
+        </div>
+        <ul></ul>
+      </div>
     </div>
+    </div>
+    <p class="ev-status" data-ev-status role="status"></p>
     <details class="ev-more">
       <summary id="why-each-block-is-where-it-is">Why each block is where it is</summary>
       <div class="ev-more-body">
@@ -115,7 +133,7 @@
           <h3 id="what-sam-has">What Sam has</h3>
           <div data-ev-have><!-- evening:have --><ol class="ev-have"><li><p class="ev-group">Due this week</p><ol>
       <li class="ev-have-item k-work" data-who="have:calc" data-at="0"><span class="ev-what">Calculus problem set 4.2</span><span class="ev-meta">Due tomorrow at 8am, about 1h of work</span></li>
-      <li class="ev-have-item k-work" data-who="have:spanish" data-at="0"><span class="ev-what">Spanish quiz</span><span class="ev-meta">Due Thursday at 9am, about 45m of work</span></li>
+      <li class="ev-have-item k-work" data-who="have:spanish" data-at="0"><span class="ev-what">Study for Spanish test</span><span class="ev-meta">Due Thursday at 9am, about 45m of work</span></li>
       <li class="ev-have-item k-work" data-who="have:log" data-at="0"><span class="ev-what">Robotics build log</span><span class="ev-meta">Due Friday at 11:59pm, about 1h of work</span></li></ol></li><li><p class="ev-group">Activities</p><ol>
       <li class="ev-have-item k-activity" data-who="have:practice" data-at="0"><span class="ev-what">Basketball practice</span><span class="ev-meta">Mondays and Wednesdays, 3:30pm to 5:30pm</span></li>
       <li class="ev-have-item k-activity" data-who="have:essay" data-at="0"><span class="ev-what">College essay</span><span class="ev-meta">2 sessions of 45m a week, at no set time</span></li></ol></li><li><p class="ev-group">Found in email</p><ol>
@@ -124,7 +142,7 @@
         </div>
         <div class="ev-notes">
           <h3 id="where-it-went">Where it went</h3>
-          <ul data-ev-why><!-- evening:why --><li><b>Free tonight: 5:30pm to 10pm</b> School ends at 3pm, followed by basketball practice from 3:30pm to 5:30pm. Cadence stops planning work 30 minutes before Sam’s 10:30pm bedtime.</li><li><b>College essay</b> Sam’s goal is 2 sessions of 45m a week, at no set time. Cadence planned them tomorrow at 3:20pm and Friday at 3:20pm.</li><li><b>Robotics meeting</b> It came in an email from the robotics captain, so it’s on the calendar Thursday from 3:30pm to 5pm and no work goes there.</li><li><b>Calculus problem set 4.2</b> It’s due tomorrow at 8am, and Cadence planned 1h for it tonight at 5:30pm.</li><li><b>Spanish quiz</b> It’s due Thursday at 9am, and Cadence split its 45m across tomorrow and Wednesday.</li><li><b>Robotics build log</b> It’s due Friday at 11:59pm, and Cadence split its 1h across Wednesday and Thursday.</li><!-- /evening:why --></ul>
+          <ul data-ev-why><!-- evening:why --><li><b>Free tonight: 5:30pm to 10pm</b> School ends at 3pm, followed by basketball practice from 3:30pm to 5:30pm. Cadence stops planning work 30 minutes before Sam’s 10:30pm bedtime.</li><li><b>College essay</b> Sam’s goal is 2 sessions of 45m a week, at no set time. Cadence planned them tomorrow at 3:20pm and Friday at 3:20pm.</li><li><b>Robotics meeting</b> It came in an email from the robotics captain, so it’s on the calendar Thursday from 3:30pm to 5pm and no work goes there.</li><li><b>Calculus problem set 4.2</b> It’s due tomorrow at 8am, and Cadence planned 1h for it tonight at 5:30pm.</li><li><b>Study for Spanish test</b> It’s due Thursday at 9am, and Cadence split its 45m across tomorrow and Wednesday.</li><li><b>Robotics build log</b> It’s due Friday at 11:59pm, and Cadence split its 1h across Wednesday and Thursday.</li><!-- /evening:why --></ul>
         </div>
       </div>
     </details>

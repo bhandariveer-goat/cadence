@@ -65,7 +65,7 @@ export function startingWeek() {
     });
     st.tasks = {
       calc: task('calc', 'Calculus problem set 4.2', 'AP Calculus', at(1, 8), 60, 'problemset'),
-      spanish: task('spanish', 'Spanish quiz', 'Spanish 3', at(3, 9), 45, 'quiz'),
+      spanish: task('spanish', 'Study for Spanish test', 'Spanish 3', at(3, 9), 45, 'quiz'),
       // What School's "Add an assignment" box makes of the sentence "Robotics
       // build log due Friday, about an hour" (lib/parse.js): due at 11:59pm.
       log: task('log', 'Robotics build log', '', at(4, 23, 59), 60, 'project')
@@ -529,6 +529,18 @@ export function mount(host) {
   const buttons = [...host.querySelectorAll('[data-ev-change]')];
   const reset = host.querySelector('[data-ev-reset]');
   host.querySelector('[data-ev-try]').hidden = false;
+  // What changed opens as a card beside the week (over the bottom of the
+  // screen on a phone) after each change. Close, or Escape, puts it away and
+  // returns to the button that opened it.
+  const popup = host.querySelector('[data-ev-changed]');
+  let opener = null;
+  const closePopup = () => {
+    if (!popup || popup.hidden) return;
+    popup.hidden = true;
+    opener?.focus();
+  };
+  host.querySelector('[data-ev-close]')?.addEventListener('click', closePopup);
+  host.addEventListener?.('keydown', (e) => { if (e.key === 'Escape') closePopup(); });
 
   const weekWith = (keys) => keys.reduce((st, k) => change(st, k).after, start);
   const press = (key) => {
@@ -546,7 +558,7 @@ export function mount(host) {
       status.textContent = `${CHANGES[key].label}, so Cadence planned the week again.`;
     }
   };
-  for (const b of buttons) b.addEventListener('click', () => press(b.dataset.evChange));
+  for (const b of buttons) b.addEventListener('click', () => { opener = b; press(b.dataset.evChange); });
   reset?.addEventListener('click', () => {
     applied = [];
     shown = start;

@@ -211,11 +211,14 @@ code { padding: 0 var(--s1); border-radius: var(--r-sm); background: var(--surfa
   .menu nav .open-link { display: flex; }
 }
 
-/* The homepage's header: the name, three links and one button, and on a
-   phone the name and the button. No menu to open. */
+/* The homepage's header: the name, three links and two buttons (Sign In,
+   Create Account), and on a phone the name and the buttons. No menu to open. */
 @media (max-width: 1079.98px) { .nav-home .links { display: flex; } }
 @media (max-width: 639.98px) { .nav-home .links { display: none; } .nav-home .actions .btn.plain { display: inline-flex; } }
 @media (max-width: 359.98px) { .nav-home .actions { display: flex; } }
+/* Below this the header has room for one button; Create Account is the
+   hero's first button, just under it. */
+@media (max-width: 419.98px) { .nav-home .actions .btn.primary { display: none; } }
 .nav.nav-home { border-bottom-color: transparent; }
 
 .btn { position: relative; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 var(--s4); border: 1px solid transparent; border-radius: var(--r); font: inherit; font-size: var(--t-sm); font-weight: 500; line-height: 1.2; white-space: nowrap; text-decoration: none; cursor: pointer; transition: background-color var(--m2) ease, border-color var(--m2) ease; }
@@ -254,9 +257,39 @@ code { padding: 0 var(--s1); border-radius: var(--r-sm); background: var(--surfa
 .ev-buttons [aria-pressed="true"] { border-color: var(--text); background: var(--text); color: var(--bg); }
 @media (max-width: 479.98px) { .ev-buttons { flex-direction: column; } .ev-buttons .btn { white-space: normal; text-align: left; justify-content: flex-start; } }
 .ev-status { min-height: 1.6em; margin-top: var(--s3); color: var(--text-2); font-size: var(--t-sm); }
-.ev-changed { max-width: 60ch; margin: var(--s4) 0 var(--s6); }
-.ev-changed ul, .ev-notes ul { margin: var(--s2) 0 0; padding: 0; list-style: none; }
-.ev-changed li, .ev-notes li { padding: var(--s2) 0; color: var(--text-2); font-size: var(--t-sm); line-height: 1.5; }
+.ev-pop ul, .ev-how ul, .ev-notes ul { margin: var(--s2) 0 0; padding: 0; list-style: none; }
+.ev-pop li, .ev-how li, .ev-notes li { padding: var(--s2) 0; color: var(--text-2); font-size: var(--t-sm); line-height: 1.5; }
+
+/* Beside the week (under it on a narrower screen): how Cadence put it
+   together, each source with its colour on the week. */
+.ev-layout { display: grid; gap: var(--s8) var(--s12); }
+.ev-side { position: relative; }
+.ev-how { max-width: 60ch; padding-top: var(--s3); border-top: 2px solid var(--text); }
+.ev-how h3 { font-size: var(--t-body); font-weight: 700; }
+.ev-how li { position: relative; padding-left: 16px; border-bottom: 1px solid var(--line); }
+.ev-how li:last-child { border-bottom: 0; }
+.ev-how li::before { content: ""; position: absolute; left: 0; top: calc(var(--s2) + .5em); width: 8px; height: 8px; border-radius: 2px; background: var(--c, transparent); }
+.ev-how li b { display: block; color: var(--text); font-weight: 700; }
+@media (min-width: 1200px) {
+  .ev-layout { grid-template-columns: minmax(0, 1fr) 22rem; }
+}
+
+/* What a change did: a card over the text beside the week, or, when that
+   text is under the week, over the bottom of the screen so it shows next to
+   the week that just moved. */
+.ev-pop { position: fixed; inset: auto var(--s3) var(--s3) var(--s3); z-index: 25; max-width: 560px; max-height: 55vh; margin: 0 auto; overflow: auto; padding: var(--s3) var(--s4) var(--s2); border: 1px solid var(--line-strong); border-top: 2px solid var(--accent-strong); border-radius: var(--r); background: var(--bg); box-shadow: 0 8px 24px rgba(0, 0, 0, .12); }
+.ev-pop[hidden] { display: none; }
+.ev-pop-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); }
+.ev-pop h3 { font-size: var(--t-body); font-weight: 700; }
+.ev-pop li + li { border-top: 1px solid var(--line); }
+.ev-pop li:first-child { color: var(--text); font-weight: 500; }
+@media (min-width: 1200px) {
+  .ev-pop { position: absolute; inset: 0 0 auto 0; z-index: 3; max-width: none; max-height: 100%; margin: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ev-pop:not([hidden]) { animation: ev-pop-in 200ms ease-out; }
+  @keyframes ev-pop-in { from { opacity: 0; transform: translateY(8px); } }
+}
 .ev-notes li b { display: block; color: var(--text); font-weight: 700; }
 .ev-more summary { display: inline-flex; align-items: center; min-height: 44px; font-weight: 500; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; cursor: pointer; }
 .ev-more-body { display: grid; gap: var(--s8) var(--s16); max-width: 960px; padding-top: var(--s4); }

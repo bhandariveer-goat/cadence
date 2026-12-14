@@ -396,8 +396,8 @@ check('The homepage keeps its buttons in reach on a phone',
 families = set(re.findall(r'@font-face \{\s*font-family: "([^"]+)"', read('site.css')))
 check('The public pages load one typeface', len(families) == 1, f'{sorted(families)}')
 header = home[home.find('<header'):home.find('</header>')]
-check('The homepage header is the name, at most three links and one button, with no icon buttons',
-      len(re.findall(r'<nav class="links".*?</nav>', header, re.S)) == 1 and header.count('<a href="#') <= 3 and header.count('class="btn') == 1 and '<button' not in header)
+check('The homepage header is the name, at most three links and two buttons (Sign In, Create Account), with no icon buttons',
+      len(re.findall(r'<nav class="links".*?</nav>', header, re.S)) == 1 and header.count('<a href="#') <= 3 and header.count('class="btn') == 2 and 'href="/app.html?start=create"' in header and '<button' not in header)
 check('The homepage has at most six sections and none on a band', home.count('<section') <= 6 and 'class="band"' not in home)
 faq = (re.search(r'<div class="faq-list">(.*?)</section>', home, re.S) or [None, ''])[1]
 questions = len(re.findall(r'<details\b[^>]*>\s*<summary\b', faq))

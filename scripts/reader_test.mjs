@@ -111,7 +111,7 @@ const CASES = [
   [sam, 'Basketball game is cancelled Wednesday', { does: [], says: NONE_FOR('Basketball game') }],
   [sam, 'Spanish club is cancelled', { does: [], says: NONE_FOR('Spanish club') }],
   [sam, 'Chem class is cancelled', { does: [], says: NONE_FOR('Chem class') }],
-  [sam, 'Spanish test is cancelled', { does: [], says: 'No assignment matches “Spanish test”, so nothing was removed.' }],
+  [sam, 'Spanish quiz is cancelled', { does: [], says: 'No assignment matches “Spanish quiz”, so nothing was removed.' }],
   [satPractice, 'Practice is cancelled', { does: [], says: NONE_FOR('Practice') }],
   // What still has to work.
   [sam, 'Practice is cancelled today', { does: ['Basketball practice · off today'] }],
@@ -119,7 +119,7 @@ const CASES = [
   [sam, "Tomorrow's practice is cancelled", { does: ['Basketball practice · off tomorrow'] }],
   [sam, 'Practice got canceled', { does: ['Basketball practice · off today'] }],
   [sam, 'Skip practice today', { does: ['Basketball practice · off today'] }],
-  [sam, 'The Spanish quiz got cancelled', { does: ['Spanish quiz · removed'], target: 'task' }],
+  [sam, 'The Spanish test got cancelled', { does: ['Study for Spanish test · removed'], target: 'task' }],
   [sam, 'Delete the robotics build log', { does: ['Robotics build log · removed'] }],
   [sam, 'Remove calc', { does: ['Calculus problem set 4.2 · removed'] }],
   [sam, 'Skip calc tonight', { does: ['Calculus problem set 4.2 · moved to tomorrow'] }],
