@@ -9,6 +9,7 @@
 
 import { app, persist, render, DEMO } from './core.js';
 import { merge } from '../lib/mailEvents.js';
+import { isConfirmLink } from '../lib/forwarded.js';
 
 const EVERY = 10 * 60 * 1000;     // look for new events this often while a page is shown
 export const DOMAIN = 'cadencestudy.com';
@@ -32,7 +33,7 @@ export function settle(rows) {
   return { events: kept.filter((e) => !hidden.has(e.id)), gone: all.map((e) => e.id).filter((id) => !shown.has(id) && !hidden.has(id)) };
 }
 
-const blank = () => ({ enabled: false, events: [], assignments: [], address: '', confirmCode: null, confirmAt: null, lastMailAt: null, lastSync: null, lastTry: null, error: null });
+const blank = () => ({ enabled: false, events: [], assignments: [], address: '', confirmCode: null, confirmLink: null, confirmAt: null, lastMailAt: null, lastSync: null, lastTry: null, error: null });
 
 /** This device's copy of forwarding: the address and what came to it. */
 export const forwarded = () => app.S?.sources?.forwarded || blank();
@@ -71,7 +72,8 @@ export async function loadForwarding() {
     Object.assign(f, {
       enabled: true, events, error,
       address: `${row.token}@${DOMAIN}`,
-      confirmCode: fresh ? row.confirm_code : null,
+      confirmCode: fresh && /^\d{4,12}$/.test(row.confirm_code || '') ? row.confirm_code : null,
+      confirmLink: fresh && isConfirmLink(row.confirm_code) ? row.confirm_code : null,
       confirmAt: row.confirm_at, lastMailAt: row.last_mail_at,
       lastTry: new Date().toISOString(), lastSync: error ? f.lastSync : new Date().toISOString()
     });

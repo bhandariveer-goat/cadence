@@ -748,9 +748,9 @@ await test('an email written like instructions to an AI gives no events', async 
   eq(await fwd.eventsIn(e, await fwd.emailId(e, bad), { now: NOW }), []);
 });
 await test('Gmail\'s confirmation code is found, and only in an email from Google', () => {
-  eq(fwd.confirmationCode(fwd.readEmail(CONFIRM)), '123456789');
-  eq(fwd.confirmationCode(fwd.readEmail(CONFIRM.replace('forwarding-noreply@google.com', 'prank@evil.test'))), null);
-  eq(fwd.confirmationCode(fwd.readEmail(COACH)), null);
+  eq(fwd.confirmationProof(fwd.readEmail(CONFIRM)), '123456789');
+  eq(fwd.confirmationProof(fwd.readEmail(CONFIRM.replace('forwarding-noreply@google.com', 'prank@evil.test'))), null);
+  eq(fwd.confirmationProof(fwd.readEmail(COACH)), null);
 });
 
 // The function, with the database stubbed: it records each call.
@@ -822,9 +822,18 @@ await test('a messy email is read by the model on Groq, and what it says is chec
   calls.length = 0;
   route = modelDb(MODEL_SAYS);
   eq((await runModel(MESSY)).status, 200);
-  eq(saved().map((e) => [e.title, e.mail.date, e.mail.startTime, e.mail.engine]), [['Practice', '2026-12-17', '17:00', 'nano']]);
+  eq(saved().map((e) => [e.title, e.mail.date, e.mail.startTime, e.mail.engine]), [['Practice this week', '2026-12-17', '17:00', 'nano']]);
   const sent = calls.find((c) => c.url === GROQ);
   ok(sent.body.includes('5 instead of 4') && !sent.body.includes('lee@school.org'), 'the words and the sender name go, not the address');
+});
+await test('a title that only says "Meeting" gets the subject after it, and a specific one is left alone', async () => {
+  for (const [title, want] of [['Meeting', 'Meeting: Practice this week'], ['Practice', 'Practice this week'], ['Swim team dinner', 'Swim team dinner']]) {
+    calls.length = 0;
+    route = modelDb({ events: [{ ...MODEL_SAYS.events[0], title, kind: 'meeting' }] });
+    await runModel(MESSY);
+    eq(saved().map((e) => e.title), [want]);
+  }
+  ok(calls.find((c) => c.url === GROQ).body.includes('Make each title say what the event is about'), 'the model is asked for a specific title');
 });
 await test('the model cannot make an event up: words that are not in the email are refused', async () => {
   calls.length = 0;
@@ -851,6 +860,29 @@ await test('nothing goes to Groq without a key and zero data retention, and only
   route = modelDb(MODEL_SAYS);
   await runModel(MESSY, { GROQ_MODEL: 'some/preview-model' });
   eq(JSON.parse(calls.find((c) => c.url === GROQ).body).model, 'openai/gpt-oss-120b');
+});
+
+// A school account's confirmation gives a link to press, not a code.
+const LINK = 'https://mail-settings.google.com/mail/vf-%5BANGjdJ8abcDEF123%5D-xY9_zQ';
+const SCHOOL = CRLF(['From: Nuevaschool.org Team <forwarding-noreply@google.com>', 'Subject: (The Nueva School Forwarding Confirmation - Receive Mail from sam@school.org',
+  'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: quoted-printable', '',
+  'sam@school.org has requested to automatically forward mail. ' + 'x '.repeat(1600), 'To confirm, click the link below:', '',
+  'https://mail-settings.google.com/mail/vf-%5BANGjdJ8abc=', 'DEF123%5D-xY9_zQ', '', 'To cancel: https://mail-settings.google.com/mail/uf-%5Bno%5D-1234567890', '']);
+await test('a school account\'s confirmation: the confirm link is kept, not the cancel one, and it never goes to Groq', async () => {
+  eq(fwd.confirmationProof(fwd.readEmail(SCHOOL), '', SCHOOL), LINK);
+  calls.length = 0;
+  route = modelDb(MODEL_SAYS);
+  eq((await runModel(SCHOOL)).status, 200);
+  eq([JSON.parse(deliverCall().body).p_confirm, saved()], [LINK, []]);
+  ok(!calls.some((c) => c.url === GROQ), 'not sent to the model');
+});
+await test('a confirmation with neither is still not read for events, and only Google\'s own link counts', async () => {
+  calls.length = 0;
+  route = modelDb(MODEL_SAYS);
+  await runModel(CRLF(['From: forwarding-noreply@google.com', 'Subject: Gmail Forwarding Confirmation', 'Content-Type: text/plain', '', 'Meeting Thursday at 5 pm. https://mail.google.com.evil.test/mail/vf-%5Bx%5D-123456789012', '']));
+  eq([JSON.parse(deliverCall().body).p_confirm, saved()], [null, []]);
+  ok(!calls.some((c) => c.url === GROQ), 'not sent to the model');
+  eq([fwd.isConfirmLink(LINK), fwd.isConfirmLink('javascript:alert(1)'), fwd.isConfirmLink(`${LINK}"><b>`)], [true, false, false]);
 });
 
 // ------------------------------------------------------------ done

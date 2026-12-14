@@ -1021,8 +1021,10 @@ def proof_forwarding_events_only(root):
         return 'the inbound mail function now calls something besides its two database functions'
     if re.findall(r'fetchFn\(([^,]+),', h) != ['`${base}/rest/v1/rpc/${name}`', 'GROQ_URL']:
         return 'the inbound mail function now sends requests somewhere besides the database and Groq'
-    if "{ p_key: secret, p_token: token, p_events: events, p_confirm: code }" not in h:
-        return 'the inbound mail function now saves more than the events and the confirmation code'
+    if "{ p_key: secret, p_token: token, p_events: events, p_confirm: proof }" not in h or 'const proof = confirmationProof(email, from, bin);' not in h:
+        return 'the inbound mail function now saves more than the events and the confirmation code or link'
+    if 'const events = isConfirmation(email, from) ? [] : await eventsIn(' not in h:
+        return 'a forwarding confirmation email can now be read for events, and sent to the model'
     keep = re.search(r'const keep = \(e\) => \(\{(.*?)\n\}\);', f, re.S)
     if not keep or re.search(r'\btext\b|\bbody\b|\bheaders\b', keep.group(1)):
         return 'what is kept of a forwarded event now includes the email itself'
@@ -1315,9 +1317,9 @@ CLAIMS = [
       (PRIVACY, 'then the email is dropped: its text is not saved or logged by cadence, and no one at cadence reads it')],
      [proof_forwarding_events_only, proof_mail_quotes_checked]),
 
-    ('forwarding-kept-and-deleted', 'Forwarded events are kept until two days after they end, codes for two days, and Turn off deletes everything',
+    ('forwarding-kept-and-deleted', 'Forwarded events are kept until two days after they end, confirmation codes and links for two days, and Turn off deletes everything',
      [(PRIVACY, 'events are deleted two days after they end, and no more than 300 are kept'),
-      (PRIVACY, 'only the code is kept, for two days'),
+      (PRIVACY, 'only that code or link is kept, for two days'),
       (PRIVACY, 'your cadence address stops working, and everything found through it is deleted'),
       (PRIVACY, 'an address can receive up to 100 emails a day; more are refused')],
      [proof_forwarding_off_deletes]),

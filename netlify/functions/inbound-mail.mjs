@@ -11,7 +11,7 @@
 //      the email. The secret wrong: 401. Over 100 emails today: 429.
 //   2. The email is read in memory: its text, sender and subject.
 //   3. If it is an email provider's "confirm this forwarding address" email,
-//      only its code is kept. Otherwise its sender's name, subject and text go
+//      only its code or link is kept. Otherwise its sender's name, subject and text go
 //      to an AI model on Groq (groqFinder), which lists the events; each is
 //      checked against the email, in the student's time zone. When Groq is not
 //      set up or cannot be reached, rules find them. Up to five are kept, each
@@ -25,7 +25,7 @@
 // The secret is not one of them: the mail service sends it with each email,
 // and the database checks it against the hash it holds (set_mail_delivery_key).
 
-import { tokenOf, readEmail, confirmationCode, emailId, eventsIn, FORWARD_LIMITS } from '../../src/lib/forwarded.js';
+import { tokenOf, readEmail, isConfirmation, confirmationProof, emailId, eventsIn, FORWARD_LIMITS } from '../../src/lib/forwarded.js';
 import { MODEL_RULES, promptFor, MAIL_LIMITS, KINDS } from '../../src/lib/mailEvents.js';
 import { GROQ_MODEL, GROQ_PRODUCTION_MODELS, GROQ_URL, reasoningFor } from '../../src/lib/groq.js';
 
@@ -47,7 +47,7 @@ async function rpc(fetchFn, base, key, name, args) {
 // Netlify ends a function at ten seconds, so the model gets six and the rules
 // still have time to run.
 const MODEL_MS = 6000;
-const SHAPE = ` Answer with JSON only, in this shape: {"events":[{"title":"","date":"YYYY-MM-DD","start":"HH:MM or empty","end":"HH:MM or empty","kind":"${KINDS.join('|')}","quote":""}]}`;
+const SHAPE = ` Make each title say what the event is about, from the email's words and subject: who or what it is for, such as "Robotics build meeting", "Swim practice" or "Chemistry lab report due", never only "Meeting" or "Event". Keep it under 60 characters. Answer with JSON only, in this shape: {"events":[{"title":"","date":"YYYY-MM-DD","start":"HH:MM or empty","end":"HH:MM or empty","kind":"${KINDS.join('|')}","quote":""}]}`;
 
 /**
  * Who reads the email for events: Groq, and only once the site's owner has
@@ -115,11 +115,14 @@ export async function handle(req, { fetchFn = fetch, env = process.env, now = ()
   for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
 
   const email = readEmail(bin);
-  const code = confirmationCode(email, req.headers.get('x-cadence-mail-from'));
-  const events = code ? [] : await eventsIn(email, await emailId(email, bin), { tz: inbox.data.tz, now: now(), find: groqFinder(env, fetchFn) });
-  const saved = await rpc(fetchFn, base, key, 'deliver_forwarded_mail', { p_key: secret, p_token: token, p_events: events, p_confirm: code });
+  // Google's "confirm this forwarding address" email is kept only for its code
+  // or link, and never read for events, even when neither is found.
+  const from = req.headers.get('x-cadence-mail-from');
+  const proof = confirmationProof(email, from, bin);
+  const events = isConfirmation(email, from) ? [] : await eventsIn(email, await emailId(email, bin), { tz: inbox.data.tz, now: now(), find: groqFinder(env, fetchFn) });
+  const saved = await rpc(fetchFn, base, key, 'deliver_forwarded_mail', { p_key: secret, p_token: token, p_events: events, p_confirm: proof });
   if (!saved.ok) return json(502, { error: 'could not save' });
-  return json(200, { ok: true, events: Number(saved.data) || 0, confirmation: !!code });
+  return json(200, { ok: true, events: Number(saved.data) || 0, confirmation: !!proof });
 }
 
 export default (req) => handle(req);

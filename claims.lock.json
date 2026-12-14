@@ -1,5 +1,5 @@
 {
- "fingerprint": "a3ce9485b374dc5a8265197ae240494bb6daeb148cda6ab786878c4471a892a2",
+ "fingerprint": "0efff8527a9e935f870417489179ee87614ae834ccc5dcad0ed0908e19388d90",
  "policy_date": "2026-12-14",
  "surface": {
   "added_columns": [
@@ -55,7 +55,7 @@
    "join_attempts": "user_id uuid not null, at timestamptz not null default now()",
    "kudos": "checkin_id uuid not null references checkins on delete cascade, from_user uuid not null references profiles on delete cascade default auth.uid(), at timestamptz not null default now(), primary key (checkin_id, from_user)",
    "mail_delivery_key": "id boolean primary key default true check (id), key_hash text not null check (key_hash ~ '^[0-9a-f]{64}$')",
-   "mail_inboxes": "user_id uuid primary key references auth.users(id) on delete cascade, token text not null unique check (token ~ '^[0-9a-f]{12}$'), tz text not null default 'America/Los_Angeles' check (tz ~ '^[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}$' and length(tz) <= 64), created_at timestamptz not null default now(), last_mail_at timestamptz, mails_day date, mails_today integer not null default 0, confirm_code text check (confirm_code ~ '^[0-9]{4,12}$'), confirm_at timestamptz",
+   "mail_inboxes": "user_id uuid primary key references auth.users(id) on delete cascade, token text not null unique check (token ~ '^[0-9a-f]{12}$'), tz text not null default 'America/Los_Angeles' check (tz ~ '^[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}$' and length(tz) <= 64), created_at timestamptz not null default now(), last_mail_at timestamptz, mails_day date, mails_today integer not null default 0, confirm_code text, confirm_at timestamptz",
    "nudges": "id uuid primary key default gen_random_uuid(), from_user uuid not null references profiles on delete cascade default auth.uid(), to_user uuid not null references profiles on delete cascade, message text not null, at timestamptz not null default now(), seen boolean not null default false",
    "owners": "user_id uuid primary key references auth.users on delete cascade",
    "partnerships": "user_a uuid not null references profiles on delete cascade, user_b uuid not null references profiles on delete cascade, created_at timestamptz not null default now(), primary key (user_a, user_b), check (user_a < user_b)",

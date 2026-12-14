@@ -1480,10 +1480,14 @@ create table if not exists mail_inboxes (
   last_mail_at timestamptz,
   mails_day date,
   mails_today integer not null default 0,
-  confirm_code text check (confirm_code ~ '^[0-9]{4,12}$'),
+  confirm_code text,
   confirm_at timestamptz
 );
 alter table mail_inboxes enable row level security;
+-- The confirmation is a code, or Google's own link to press (school accounts).
+alter table mail_inboxes drop constraint if exists mail_inboxes_confirm_code_check;
+alter table mail_inboxes add constraint mail_inboxes_confirm_code_check
+  check (confirm_code ~ '^([0-9]{4,12}|https://mail(-settings)?[.]google[.]com/mail/[^ "<>]+)$' and length(confirm_code) <= 900);
 drop policy if exists "read own mail inbox" on mail_inboxes;
 create policy "read own mail inbox" on mail_inboxes for select using (user_id = (select auth.uid()));
 
@@ -1592,9 +1596,9 @@ begin
       last_mail_at = now(),
       mails_today = case when mails_day = current_date then mails_today + 1 else 1 end,
       mails_day = current_date,
-      confirm_code = case when p_confirm ~ '^[0-9]{4,12}$' then p_confirm
+      confirm_code = case when p_confirm ~ '^([0-9]{4,12}|https://mail(-settings)?[.]google[.]com/mail/[^ "<>]+)$' and length(p_confirm) <= 900 then p_confirm
                           when confirm_at < now() - interval '2 days' then null else confirm_code end,
-      confirm_at = case when p_confirm ~ '^[0-9]{4,12}$' then now() else confirm_at end
+      confirm_at = case when p_confirm ~ '^([0-9]{4,12}|https://mail(-settings)?[.]google[.]com/mail/[^ "<>]+)$' and length(p_confirm) <= 900 then now() else confirm_at end
     where token = lower(coalesce(p_token, ''))
     returning * into r;
   if not found then return 0; end if;

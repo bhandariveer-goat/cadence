@@ -106,7 +106,7 @@ export const DEFAULT_STATE = {
     // src/panel/forwarding.js). A copy, fetched from the account; never part
     // of the account's saved plan.
     forwarded: {
-      enabled: false, events: [], assignments: [], address: '', confirmCode: null, confirmAt: null,
+      enabled: false, events: [], assignments: [], address: '', confirmCode: null, confirmLink: null, confirmAt: null,
       lastMailAt: null, lastSync: null, lastTry: null, error: null
     }
   },

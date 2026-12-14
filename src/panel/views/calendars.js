@@ -141,13 +141,15 @@ function forwardCard(f) {
       <code class="forward-address">${esc(f.address)}</code>
       <button class="btn small soft" data-act="forward-copy" data-text="${esc(f.address)}">Copy address</button>
     </div>
+    ${f.confirmLink ? `<div class="card good small mt3"><b>Gmail asks you to confirm forwarding.</b><br>Press the button, then press Confirm on Google's page. After that, in Gmail's forwarding settings, choose what to forward.
+      <div class="mt2"><a class="btn small primary" href="${esc(f.confirmLink)}" target="_blank" rel="noopener noreferrer">Confirm in Gmail</a></div></div>` : ''}
     ${f.confirmCode ? `<div class="card good small mt3"><b>Gmail sent a confirmation code: ${esc(f.confirmCode)}</b><br>Type it into Gmail's forwarding settings and press Verify to finish.
       <div class="mt2"><button class="btn small soft" data-act="forward-copy" data-text="${esc(f.confirmCode)}">Copy code</button></div></div>` : ''}
     <details class="mt3"${f.lastMailAt ? '' : ' open'}><summary>How to forward from Gmail</summary>
       <ol class="small steps">
         <li>On a computer, open Gmail. Choose Settings, then See all settings, then Forwarding and POP/IMAP.</li>
         <li>Choose Add a forwarding address, paste your Cadence address, then press Next and Proceed.</li>
-        <li>Gmail sends a confirmation code to Cadence. It shows on this card within a minute (press Check now). Type it into Gmail and press Verify.</li>
+        <li>Gmail sends a confirmation to Cadence. Within a minute, press Check now: this card then shows a button to confirm, or a code to type into Gmail.</li>
         <li>To forward only some email, search Gmail for a sender, such as your coach, choose Create filter, tick Forward it to and pick your Cadence address. To forward everything, choose Forward a copy of incoming mail instead.</li>
       </ol>
       <p class="hint">Some school accounts do not allow forwarding, and then the option is missing. Forwarding starts with new email; email you already have stays where it is.</p>

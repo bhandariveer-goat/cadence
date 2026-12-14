@@ -59,6 +59,12 @@ begin
   ev := jsonb_build_object('id', 'mail_fw0123456789abcdef01234567_0', 'title', 'Practice', 'start', now() + interval '1 day', 'end', now() + interval '1 day 1 hour', 'source', 'mail');
   n := deliver_forwarded_mail(key, tok_a, jsonb_build_array(ev, ev || '{"id": "bad id"}', ev || jsonb_build_object('id', 'mail_fw0123456789abcdef01234567_1', 'end', now() - interval '3 days')), null);
   if n <> 2 then raise exception 'FAIL % events were taken, not 2', n; end if;
+  perform deliver_forwarded_mail(key, tok_a, '[]', 'https://mail-settings.google.com/mail/vf-%5Babc%5D-1234567890');
+  perform deliver_forwarded_mail(key, tok_a, '[]', 'https://evil.test/mail/vf-1234567890');
+  reset role;
+  if (select confirm_code from mail_inboxes where user_id = a) is distinct from 'https://mail-settings.google.com/mail/vf-%5Babc%5D-1234567890' then
+    raise exception 'FAIL the confirm link was not kept, or another link replaced it'; end if;
+  set local role anon;
   perform deliver_forwarded_mail(key, tok_a, '[]', '123456789');
   reset role;
   select count(*) into n from forwarded_events where user_id = a;

@@ -226,6 +226,14 @@ await test('forwarding: an account turns it on, sees its address, Gmail\'s code 
   await Fwd.loadForwarding();
   html = Calendars.viewCalendars();
   ok(html.includes('Gmail sent a confirmation code: 123456789'), 'the code');
+  const link = 'https://mail-settings.google.com/mail/vf-%5Babc%5D-1234567890';
+  cloud.rest = ((rest) => async (path, o) => (path.startsWith('mail_inboxes') ? [{ token: '3f9a0c1b2d4e', confirm_code: link, confirm_at: new Date().toISOString(), last_mail_at: new Date().toISOString() }] : rest(path, o)))(cloud.rest);
+  await Fwd.loadForwarding();
+  eq(dom(Calendars.viewCalendars()).querySelector('a[href*="/mail/vf-"]')?.getAttribute('href'), link, 'a button to confirm in Gmail');
+  cloud.rest = ((rest) => async (path, o) => (path.startsWith('mail_inboxes') ? [{ token: '3f9a0c1b2d4e', confirm_code: 'https://evil.test/mail/vf-1234567890', confirm_at: new Date().toISOString() }] : rest(path, o)))(cloud.rest);
+  await Fwd.loadForwarding();
+  ok(!Calendars.viewCalendars().includes('evil.test'), 'no other link is ever shown');
+  html = Calendars.viewCalendars();
   noEvil(html, 'the forwarding card');
 });
 await test('forwarding: Delete hides an event in the account, Undo brings it back, and Turn off clears everything', async () => {

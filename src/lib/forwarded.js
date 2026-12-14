@@ -11,11 +11,11 @@
 //   - the events in it, each with the sentence it came from, after the same
 //     checks the extension makes (mailEvents.js);
 //   - or, for the email an email provider sends to confirm a forwarding
-//     address, only its confirmation code.
+//     address, only its confirmation code or link.
 // The text is used for that and dropped. Nothing here makes a network request.
 
 import { messageText, decodeHeader, splitFrom, looksLikeSteering } from './sources/gmail.js';
-import { findEvents, validate, MAIL_LIMITS } from './mailEvents.js';
+import { findEvents, validate, MAIL_LIMITS, KIND_LABEL } from './mailEvents.js';
 
 export const FORWARD_LIMITS = {
   rawBytes: 512 * 1024,   // a bigger email is refused before it is read
@@ -160,18 +160,38 @@ export function readEmail(bin) {
 // --------------------------------------------------- forwarding confirmation
 
 /**
- * The confirmation code in the email Gmail sends to check a new forwarding
- * address ("Gmail Forwarding Confirmation", from forwarding-noreply@google.com),
- * or null. It is the only thing kept from that email, for two days, so the
- * student can see it in Cadence and type it into Gmail.
+ * Is this the email Google sends to check a new forwarding address ("Gmail
+ * Forwarding Confirmation", or "(Your School Forwarding Confirmation", from
+ * forwarding-noreply@google.com)? It is never read for events.
  */
-export function confirmationCode(email, envelopeFrom = '') {
+export function isConfirmation(email, envelopeFrom = '') {
   const from = String(email?.fromKey || '').toLowerCase();
   const env = String(envelopeFrom || '').toLowerCase();
-  if (from !== 'forwarding-noreply@google.com' && !/@google\.com$/.test(env)) return null;
-  if (!/forwarding confirmation/i.test(email?.subject || '')) return null;
-  const m = /confirmation code:\s*(\d{4,12})\b/i.exec(email?.text || '') || /\(#(\d{4,12})\)/.exec(email?.subject || '');
-  return m ? m[1] : null;
+  if (from !== 'forwarding-noreply@google.com' && !/@google\.com$/.test(env)) return false;
+  return /forwarding confirmation/i.test(email?.subject || '');
+}
+
+// Google's own address for confirming a forwarding request ("vf-"; the "uf-"
+// one beside it cancels). Nothing else is ever kept or shown as a link.
+const CONFIRM_LINK = /https:\/\/mail(?:-settings)?\.google\.com\/mail\/(?:u\/\d+\/)?vf-[A-Za-z0-9%._~=&?#\[\]-]{10,800}/;
+
+/** Is this a link confirmationProof() may have given? Checked again before the app shows it. */
+export const isConfirmLink = (value) => new RegExp(`^${CONFIRM_LINK.source}$`).test(String(value || ''));
+
+/**
+ * What a confirmation email is kept for: its code, or, when it gives a link to
+ * press instead (school accounts), that link; null otherwise. It is the only
+ * thing kept from that email, for two days, so the student can use it from
+ * Cadence. `bin` is the email as it arrived, for a link the readable text was
+ * cut short of.
+ */
+export function confirmationProof(email, envelopeFrom = '', bin = '') {
+  if (!isConfirmation(email, envelopeFrom)) return null;
+  const code = /confirmation code:\s*(\d{4,12})\b/i.exec(email.text || '') || /\(#(\d{4,12})\)/.exec(email.subject || '');
+  if (code) return code[1];
+  const asSent = String(bin).replace(/=\r?\n/g, '').replace(/=3D/gi, '=');
+  const link = CONFIRM_LINK.exec(asSent) || CONFIRM_LINK.exec(email.text || '');
+  return link ? link[0] : null;
 }
 
 // ------------------------------------------------------------------ events
@@ -193,6 +213,20 @@ export async function inTimeZone(tz, fn) {
   env.TZ = tz;
   try { return await fn(); }
   finally { if (before === undefined) delete env.TZ; else env.TZ = before; }
+}
+
+/** A title that only says what kind of thing it is ("Meeting"), so says nothing about which one. */
+const vague = (title) => new RegExp(`^\\s*(?:${[...Object.values(KIND_LABEL), 'meet', 'appointment', 'reminder'].join('|')})\\s*$`, 'i').test(title);
+
+/** The event with its email's subject in place of a vague title: the subject
+    alone when it already says the word ("Practice this week"), else after it
+    ("Meeting: Robotics build plans"). */
+function named(e) {
+  const subject = String(e.mail.subject || '').replace(/^(?:\s*(?:re|fwd?)\s*:)+/i, '').trim();
+  if (!vague(e.title) || !subject || subject === '(no subject)' || vague(subject)) return e;
+  const word = e.title.trim();
+  const title = subject.toLowerCase().includes(word.toLowerCase()) ? subject : `${word}: ${subject}`;
+  return { ...e, title: title.slice(0, MAIL_LIMITS.titleMax) };
 }
 
 /** What is kept of one event: what the calendar draws and the sentence it came from. */
@@ -231,7 +265,7 @@ export async function eventsIn(email, id, { tz = 'America/Los_Angeles', now = ne
           const event = validate(raw, message, now, { index: kept.length, engine: 'nano', order: 'md' });
           if (event) kept.push(event);
         }
-        if (kept.length || !raws.length) return kept.map(keep);
+        if (kept.length || !raws.length) return kept.map(named).map(keep);
       } catch { /* the model could not be had: the rules below */ }
     }
     const { events } = await findEvents([message], { now, engine: 'rules', order: 'md' });

@@ -27,7 +27,7 @@ forwarding-accounts-only).
 |---|---|---|
 | Mail service | `cloudflare/email-worker.js` | Receives every email to `*@cadencestudy.com`, passes it to the site with the secret. Refuses unknown addresses (404), emails over 512 KB, and a 101st email in a day. |
 | Server function | `netlify/functions/inbound-mail.mjs` | Checks the address and secret with the database, reads the email, saves only events or the confirmation code. |
-| Reading | `src/lib/forwarded.js` | MIME to text using the Gmail reader's rules (`sources/gmail.js messageText`), plain text before HTML; events by `mailEvents.js` rules in the student's time zone; Gmail's confirmation code. |
+| Reading | `src/lib/forwarded.js` | MIME to text using the Gmail reader's rules (`sources/gmail.js messageText`), plain text before HTML; events in the student's time zone; Gmail's confirmation code or link. |
 | Database | `supabase/schema.sql`, "email forwarding" | `mail_inboxes`, `forwarded_events`, `mail_delivery_key`, and the functions that change them. |
 | App | `src/panel/forwarding.js`, `views/calendars.js` (forwardCard) | Turn on, the address and steps, the code, Check now, Turn off. Events every 10 minutes while a page is open. |
 
