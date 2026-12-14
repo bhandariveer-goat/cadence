@@ -440,6 +440,12 @@ button.card.tap:hover, .card.tap[role="button"]:hover { border-color: var(--line
 .card-title { font-size: var(--t-body); font-weight: 600; line-height: 1.4; }
 .card-sub { margin-top: var(--s1); color: var(--text-2); font-size: var(--t-sm); }
 .card-sub.mt0 { margin-top: 0; }
+.conn-box .integration { min-height: 52px; padding-block: var(--s2); border-inline: 0; border-bottom: 0; background: none; color: var(--text); font: inherit; }
+.conn-box .integration:first-child { border-top: 0; }
+.conn-box .integration:hover { background: var(--surface-2); }
+.conn-box .ic { width: 32px; height: 32px; }
+.conn-state { color: var(--text-2); font-size: var(--t-sm); }
+.conn-state.do { color: var(--accent-ink); font-weight: 600; }
 /* The side column is narrow: a long button label wraps instead of running out of its card. */
 .side .btn { max-width: 100%; white-space: normal; text-align: center; }
 

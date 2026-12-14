@@ -8,7 +8,7 @@ import { cloudConfigured, CONFIG } from '../../config.js';
 import { google } from '../../lib/sources/sources.js';
 import { weekProgress, pendingCheckins, showUpStreak, sessionMinutes, weekStart, weeklyReview, activeDates } from '../../lib/habits.js';
 import { dateKey, fmtTime, fmtMinutes, fmtDay, addDays, fmtClock } from '../../lib/util.js';
-import { ringsDeck, timeline, ART, commitmentIcon, riskNames } from './parts.js';
+import { ringsDeck, timeline, ART, commitmentIcon, riskNames, connectionsBox } from './parts.js';
 import { svg, I, esc, greeting, avatar, ago, colorFor, mmss, plural, KIND_ICON, dueLabel, isWide, isDesktop, activityColor } from '../ui.js';
 import { dayWord } from '../../lib/agentops.js';
 import { atRisk } from '../../lib/scheduler.js';
@@ -55,7 +55,7 @@ export function viewToday() {
     </div>
 
     ${risk.length ? roomCard(risk) : stretched.length ? stretchCard(stretched) : ''}
-    ${isWide() ? '' : `${reviewCard()}${crewPeek()}`}
+    ${isWide() ? '' : `${connectCard() ? '' : connectionsBox()}${reviewCard()}${crewPeek()}`}
   `;
 }
 
@@ -417,7 +417,8 @@ export function side() {
   const week = [...Array(7)].map((_, i) => {
     const d = addDays(monday, i);
     const key = dateKey(d);
-    return `<span class="wd${active.has(key) ? ' on' : ''}${key === k ? ' today' : ''}"><i></i><small>${esc(d.toLocaleDateString([], { weekday: 'narrow' }))}</small></span>`;
+    return `
+    ${connectCard() ? '' : connectionsBox()}<span class="wd${active.has(key) ? ' on' : ''}${key === k ? ' today' : ''}"><i></i><small>${esc(d.toLocaleDateString([], { weekday: 'narrow' }))}</small></span>`;
   }).join('');
   const shown = [...Array(7)].filter((_, i) => active.has(dateKey(addDays(monday, i)))).length;
 

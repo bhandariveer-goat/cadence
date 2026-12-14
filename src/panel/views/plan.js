@@ -18,7 +18,7 @@ import { fmtMinutes, fmtTime, fmtDay, dateKey, addDays, atTime, uid, MIN, DAY, c
 import {
   svg, I, esc, sheet, toast, flash, colorFor, dueLabel, longDay, timeSelect, plural, toLocalInput
 } from '../ui.js';
-import { ART, riskNames } from './parts.js';
+import { ART, riskNames, connectionsBox } from './parts.js';
 import { stepSchedule, ensureGuide } from './guide.js';
 import { clockOf, dayWord } from '../../lib/agentops.js';
 import { atRisk, settleBlock } from '../../lib/scheduler.js';
@@ -474,6 +474,7 @@ export function weekShape() {
   const assigned = unplaced.filter((u) => !u.commitmentId);
 
   return `
+    ${connectionsBox()}
     ${unplaced.length ? `<div class="card warm">
       <div class="card-title">${assigned.length ? (assigned.every((u) => u.late) ? 'Planned, but after it is due' : 'No free time left') : 'No free time left for practice'}</div>
       <div class="card-sub">${riskNames(unplaced)}${unplaced.length > 2 ? `, and ${unplaced.length - 2} more` : ''}.</div>

@@ -1,7 +1,8 @@
 // Pieces more than one screen draws: the rings deck, the day timeline, and
 // the shared illustration.
 
-import { app, dayAgenda, schoolWeek, commitmentById } from '../core.js';
+import { app, dayAgenda, schoolWeek, commitmentById, connections, DEMO } from '../core.js';
+import { google } from '../../lib/sources/sources.js';
 import { weekProgress, weekStreak, KINDS, isFixed } from '../../lib/habits.js';
 import { fmtTime, fmtMinutes, dateKey } from '../../lib/util.js';
 import { ring, svg, I, KIND_ICON, esc, colorFor, range, plural, activityColor } from '../ui.js';
@@ -15,6 +16,26 @@ export function riskNames(risk) {
   const assigned = risk.filter((u) => !u.commitmentId);
   return (assigned.length ? assigned : risk).slice(0, 2).map((u) => `${esc(u.title)}${u.due && !u.commitmentId
     ? ` (due ${esc(dayWord(dateKey(new Date(u.due))))}${u.late && u.finishes ? `, done ${esc(dayWord(dateKey(new Date(u.finishes))))}` : ''})` : ''}`).join(' and ');
+}
+
+/** Canvas, calendar and email, always in the same place: what is connected,
+    and a row to press to add the rest or look after what is there. */
+export function connectionsBox() {
+  if (DEMO || app.S.settings?.role === 'teacher') return '';
+  const c = connections(app.S);
+  const rows = [
+    ['Canvas', I.canvas, c.canvas, 'canvas-feed-sheet'],
+    ['Calendar', I.cal, c.calendar, 'calendar-setup'],
+    ['Email', I.mail, c.email, google.available() ? 'gmail-connect' : 'open-calendars']
+  ];
+  return `<div class="section-head"><h2>Connections</h2><button class="link" data-act="open-calendars">Manage</button></div>
+    <div class="card flush conn-box">
+      ${rows.map(([name, icon, s, add]) => `<button class="integration tap w100 left" data-act="${s.on ? 'open-calendars' : add}">
+        <span class="ic ${s.on && !s.error ? 'ok' : ''}">${svg(s.on && !s.error ? I.check : icon, 16)}</span>
+        <span class="grow t">${name}</span>
+        <span class="conn-state ${s.on && !s.error ? '' : 'do'}">${s.error ? 'Fix' : s.on ? 'Connected' : 'Add'}</span>
+      </button>`).join('')}
+    </div>`;
 }
 
 // The Cadence mark, for the few places that need to say whose screen this is

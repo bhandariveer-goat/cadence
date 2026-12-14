@@ -322,6 +322,18 @@ await test('Today leads with Canvas, a calendar and email until all three are co
   st.settings.role = 'teacher';
   ok(!dom(Today.viewToday()).querySelector('.connect'), 'shown to a teacher');
 });
+await test('the Connections box is beside Today and the Calendar, and says what to add', () => {
+  const st = fresh();
+  st.prompts = { connect: Date.now() };
+  for (const html of [Today.side(), Plan.weekShape()]) {
+    const box = dom(html).querySelector('.conn-box');
+    ok(box, 'no box');
+    eq([...box.querySelectorAll('.conn-state')].map((e) => e.textContent), ['Add', 'Add', 'Add']);
+    ok(box.querySelector('[data-act="canvas-feed-sheet"]') && box.querySelector('[data-act="calendar-setup"]'));
+  }
+  st.sources.canvasFeed = { ...st.sources.canvasFeed, enabled: true };
+  eq(dom(Today.side()).querySelector('.conn-state').textContent, 'Connected');
+});
 await test('connections() says what is connected and what is wrong; the header button says Connect, then Sync', () => {
   const st = fresh();
   eq(Object.values(core.connections(st)).map((c) => c.on), [false, false, false]);
