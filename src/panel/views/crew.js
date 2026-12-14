@@ -130,7 +130,8 @@ export function feedCard(f) {
     </div>
     <div class="feed-actions">
       ${f.mine
-        ? `<span class="small muted">${f.kudos.length ? `${svg(I.thumb, 14)} ${plural(f.kudos.length, 'kudo')}` : 'Shared with your crew'}</span>`
+        ? `<span class="small muted grow">${f.kudos.length ? `${svg(I.thumb, 14)} ${plural(f.kudos.length, 'kudo')}` : 'Shared with your crew'}</span>
+           <button class="btn small ghost" data-act="checkin-unshare" data-id="${esc(f.id)}">Delete</button>`
         : `<button class="kudos ${mine ? 'on' : ''}" data-act="kudos" data-id="${esc(f.id)}" aria-pressed="${mine}">${svg(I.thumb, 18)}<span>${mine ? 'Kudos' : 'Give kudos'}${others + (mine ? 1 : 0) ? ` · ${others + (mine ? 1 : 0)}` : ''}</span></button>`}
     </div>
   </div>`;
@@ -200,7 +201,8 @@ export function viewClub() {
 
     ${c.posts?.length ? `<div class="section"><div class="section-head"><h2>Updates</h2></div>
       ${c.posts.map((p) => `<div class="feed-card"><div class="feed-head">${avatar(p.from, 34)}<div class="grow"><div class="t">${esc(p.from?.name || 'Leader')}</div><div class="m">${ago(p.at)}</div></div></div>
-        <div class="feed-body"><div class="feed-note">${esc(p.text)}</div></div></div>`).join('')}</div>` : ''}
+        <div class="feed-body"><div class="feed-note">${esc(p.text)}</div></div>
+        ${p.from?.id && p.from.id === app.sync?.me?.()?.id ? `<div class="feed-actions"><span class="grow"></span><button class="btn small ghost" data-act="club-post-delete" data-id="${esc(p.id)}">Delete</button></div>` : ''}</div>`).join('')}</div>` : ''}
 
     <button class="btn ghost danger block mt4" data-act="club-leave">Leave ${c.kind === 'class' ? 'class' : 'club'}</button>`;
 }
@@ -300,6 +302,37 @@ async function removeMember(el) {
     delete app.clubDetail[club.id];
     render();
     toast(`Removed ${name.split(' ')[0]}`);
+  } catch (e) { toast(e.message); }
+}
+
+/** Takes back one of your shared check-ins: your partners and clubs stop
+    seeing it. The check-in stays in your own plan. */
+async function unshareCheckin(el) {
+  const ok = await sheet(`<h2>Delete this check-in from Crew?</h2>
+    <p class="lead">Your partners and clubs will no longer see it. It stays in your own plan.</p>
+    <div class="actions"><button class="btn ghost" value="cancel">Cancel</button><button class="btn danger-solid" name="op" value="delete">Delete</button></div>`);
+  if (!ok) return;
+  try {
+    await app.sync.unshare(el.dataset.id);
+    app.crew.feed = app.crew.feed.filter((f) => f.id !== el.dataset.id);
+    render();
+    toast('Deleted from Crew');
+  } catch (e) { toast(e.message); }
+}
+
+/** Deletes one of your own club updates, for everyone in the club. */
+async function deletePost(el) {
+  const club = app.clubDetail?.[app.clubId];
+  if (!club) return;
+  const ok = await sheet(`<h2>Delete this update?</h2>
+    <p class="lead">No one in ${esc(club.name)} will see it any more.</p>
+    <div class="actions"><button class="btn ghost" value="cancel">Cancel</button><button class="btn danger-solid" name="op" value="delete">Delete</button></div>`);
+  if (!ok) return;
+  try {
+    await app.sync.deletePost(club.id, el.dataset.id);
+    delete app.clubDetail[club.id];
+    render();
+    toast('Update deleted');
   } catch (e) { toast(e.message); }
 }
 
@@ -526,6 +559,8 @@ export const actions = {
   'club-create': () => createClub(),
   'open-club': (el) => { push('club', { clubId: el.dataset.id }); },
   'club-post': () => postUpdate(),
+  'club-post-delete': (el) => deletePost(el),
+  'checkin-unshare': (el) => unshareCheckin(el),
   'club-leave': () => leaveClub(),
   'club-remove': (el) => removeMember(el),
   'club-rotate': () => rotateCode(),

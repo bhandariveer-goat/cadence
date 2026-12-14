@@ -18,6 +18,7 @@ declare
   old uuid := 'a0000000-0000-4000-8000-00000000000e';  -- a guest nobody has used for a year
   kept uuid := 'a0000000-0000-4000-8000-00000000000f'; -- a guest made a year ago, renewed yesterday
   n int; ok boolean;
+  club uuid; club_code text; post uuid;
   as_who text;
 begin
   insert into auth.users (id, aud, role, email, is_anonymous, email_confirmed_at, created_at, raw_app_meta_data) values
@@ -25,11 +26,15 @@ begin
     (g2, 'authenticated', 'authenticated', null, true, null, now(), '{"provider": "anonymous", "providers": []}'),
     (r, 'authenticated', 'authenticated', 'zz-check-r@example.invalid', false, now(), now(), '{"provider": "email", "providers": ["email"]}'),
     (u, 'authenticated', 'authenticated', 'zz-check-u@example.invalid', false, now(), now(), '{"provider": "google", "providers": ["google"]}'),
-    (old, 'authenticated', 'authenticated', null, true, null, now() - interval '400 days', '{"provider": "anonymous", "providers": []}'),
-    (kept, 'authenticated', 'authenticated', null, true, null, now() - interval '400 days', '{"provider": "anonymous", "providers": []}');
-  update auth.users set last_sign_in_at = created_at where id in (old, kept);
+    (old, 'authenticated', 'authenticated', null, true, null, now(), '{"provider": "anonymous", "providers": []}'),
+    (kept, 'authenticated', 'authenticated', null, true, null, now(), '{"provider": "anonymous", "providers": []}');
+  -- Saving a guest's week tidies old guests now and then (guest_plan_limits),
+  -- so the two old guests are made new and aged only once their weeks are in:
+  -- a tidy during this setup cannot take one before the check is ready for it.
   insert into planner_state (user_id, data, updated_at) values
-    (g2, '{"tasks": {}}', now()), (old, '{"tasks": {}}', now() - interval '400 days'), (kept, '{"tasks": {}}', now() - interval '400 days');
+    (g2, '{"tasks": {}}', now()), (old, '{"tasks": {}}', now()), (kept, '{"tasks": {}}', now());
+  update planner_state set updated_at = now() - interval '400 days' where user_id in (old, kept);
+  update auth.users set created_at = now() - interval '400 days', last_sign_in_at = now() - interval '400 days' where id in (old, kept);
   insert into auth.sessions (id, user_id, created_at, updated_at, refreshed_at) values
     (gen_random_uuid(), kept, now() - interval '400 days', now() - interval '1 day', (now() - interval '1 day') at time zone 'UTC');
 
@@ -64,6 +69,31 @@ begin
   insert into planner_state (user_id, data, updated_at) values (u, '{}', now());
   select count(*) into n from registrations;
   if n <> 1 then raise exception 'FAIL the account sees % registrations, not its own', n; end if;
+  reset role;
+
+  -- 2b. What you posted, you can remove (California, Business and Professions
+  -- Code 22581): a club update is deleted by whoever posted it, and by no one else.
+  set local role authenticated;
+  select (create_club('zz check club', 'club', null)).id into club;
+  insert into club_posts (club_id, text) values (club, 'zz check update') returning id into post;
+  reset role;
+  select code into club_code from clubs where id = club;
+  perform set_config('request.jwt.claims', json_build_object('sub', r, 'role', 'authenticated', 'is_anonymous', false,
+    'app_metadata', json_build_object('providers', json_build_array('email')), 'amr', json_build_array(json_build_object('method', 'password', 'timestamp', extract(epoch from now())::bigint)))::text, true);
+  set local role authenticated;
+  perform join_club(club_code);
+  select count(*) into n from club_posts where id = post;
+  if n <> 1 then raise exception 'FAIL a member cannot see the club''s update'; end if;
+  delete from club_posts where id = post;
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'FAIL a member deleted the leader''s update'; end if;
+  reset role;
+  perform set_config('request.jwt.claims', json_build_object('sub', u, 'role', 'authenticated', 'is_anonymous', false,
+    'app_metadata', json_build_object('providers', json_build_array('google')), 'amr', json_build_array(json_build_object('method', 'oauth', 'timestamp', extract(epoch from now())::bigint)))::text, true);
+  set local role authenticated;
+  delete from club_posts where id = post;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL the leader could not delete their own update'; end if;
   reset role;
 
   -- 3. Deleting: the word, then a recent sign-in, for an account.

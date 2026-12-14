@@ -297,6 +297,10 @@ drop policy if exists "post in my clubs" on club_posts;              -- the earl
 drop policy if exists "leaders post updates" on club_posts;
 create policy "leaders post updates" on club_posts for insert with check (
   from_user = (select auth.uid()) and club_id in (select id from clubs where leader = (select auth.uid())));
+-- Whoever posted an update can delete it: California asks that anyone under
+-- 18 can remove what they posted (Business and Professions Code 22581).
+drop policy if exists "delete own club posts" on club_posts;
+create policy "delete own club posts" on club_posts for delete using (from_user = (select auth.uid()));
 
 -- ------------------------------------------------------- anonymous accounts
 -- Supabase's anonymous sign-in makes two kinds of account here: a guest
@@ -1418,6 +1422,7 @@ grant update (seen) on nudges to authenticated;                     -- a nudge c
 grant delete on nudges to authenticated;                            -- its recipient can clear it
 grant select on club_posts to authenticated;
 grant insert (club_id, text) on club_posts to authenticated;
+grant delete on club_posts to authenticated;                         -- only your own ("delete own club posts")
 grant select, insert, update, delete on planner_state to authenticated;
 grant select on registrations to authenticated;                      -- written only by complete_registration()
 grant select on partner_overview to authenticated;

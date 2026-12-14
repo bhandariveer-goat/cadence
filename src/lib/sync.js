@@ -38,7 +38,8 @@ function localAdapter() {
     feed: async () => [], partners: async () => [], clubs: async () => [], nudges: async () => [],
     share: async () => {}, kudos: no, nudge: no, invite: no, acceptInvite: no,
     createClub: no, joinClub: no, club: no, shoutout: no,
-    leaveClub: no, removeMember: no, endPartnership: no, rotateCode: no
+    leaveClub: no, removeMember: no, endPartnership: no, rotateCode: no,
+    unshare: no, deletePost: no
   };
 }
 
@@ -150,6 +151,11 @@ function demoAdapter(state) {
     shoutout: async (clubId, text) => {
       const club = c.clubs.find((x) => x.id === clubId);
       if (club) club.posts.unshift({ id: uid('p'), from: { id: 'me', name: meName, color: '#f97316' }, text, at: new Date().toISOString() });
+    },
+    unshare: async (itemId) => { c.feed = c.feed.filter((f) => !(f.id === itemId && f.mine)); },
+    deletePost: async (clubId, postId) => {
+      const club = c.clubs.find((x) => x.id === clubId);
+      if (club) club.posts = club.posts.filter((p) => !(p.id === postId && p.from?.id === 'me'));
     },
     leaveClub: async (clubId) => { c.clubs = c.clubs.filter((x) => x.id !== clubId); },
     removeMember: async (clubId, userId) => {
@@ -285,6 +291,11 @@ function supabaseAdapter(cloud) {
       return { id, name: c?.name || '' };
     },
     shoutout: (clubId, text) => rest('club_posts', { method: 'POST', body: { club_id: clubId, text } }),
+    // Taking back what you shared: one of your check-ins, or one of your
+    // club updates. Only your own; the database's rules say the same
+    // ("delete own check-ins", "delete own club posts").
+    unshare: (itemId) => rest(`checkins?id=eq.${idOf(itemId)}&user_id=eq.${uidOf()}`, { method: 'DELETE' }),
+    deletePost: (clubId, postId) => rest(`club_posts?id=eq.${idOf(postId)}&club_id=eq.${idOf(clubId)}&from_user=eq.${uidOf()}`, { method: 'DELETE' }),
     // Through the database, so a leader's club passes to the next member (leave_club in schema.sql).
     leaveClub: (clubId) => rpc('leave_club', { target: clubId }),
     removeMember: async (clubId, userId) => rest(`club_members?club_id=eq.${idOf(clubId)}&user_id=eq.${idOf(userId)}`, { method: 'DELETE' }),
