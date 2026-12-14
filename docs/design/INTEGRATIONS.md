@@ -30,7 +30,11 @@ busy-shaped events (`{id, title, start, end, ...}`) and task-shaped assignments.
 let one site read another's files. The server function checks the address
 (https only, no credentials or ports, no bare IPs, names ending in `.local` and the
 like refused), resolves its DNS name and refuses private, loopback and reserved
-addresses at **every redirect**, limits the answer to 5 MB, and keeps nothing.
+addresses at **every redirect**, limits the answer to 5 MB, and keeps nothing. A
+Google, Outlook or iCloud link holds every event the calendar ever had, so the
+function reads up to 50 MB of one and passes on only what the app reads: events not
+over yet, and of each only its times, title, repeats and free-or-busy (`calendarTrimmer`).
+A Canvas feed is passed on whole, since past assignments still matter.
 
 `sources.js runAll` fetches every enabled source at once; each result carries its own
 error, so one failing source leaves the others' cached events on screen.

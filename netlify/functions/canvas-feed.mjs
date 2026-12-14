@@ -30,6 +30,15 @@
 //      attacker's name.
 // What comes back must be a calendar, and at most 5 MB.
 //
+// A Google, Outlook or iCloud link holds every event the calendar has ever
+// had, so one a few years old can run to tens of megabytes. For those links
+// this passes on only what the app reads (src/lib/calendar.js readICS, through
+// sources.js fetchLinkFeed): events that are not over yet, and of each event
+// only its times, title, repeats and free-or-busy. The rest is dropped as it
+// is read, never held: past events, descriptions, guests, locations and
+// reminders. A Canvas feed is passed on whole, since past assignments still
+// matter there (work that is late).
+//
 // Environment variables (Netlify > Project configuration > Environment
 // variables): SUPABASE_URL and SUPABASE_KEY, the same two the assistant uses.
 
@@ -43,6 +52,9 @@ const CORS = {
 // and the Outlook addresses a published calendar can come from.
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { ...CORS, 'content-type': 'application/json', 'cache-control': 'no-store' } });
 const MAX_BYTES = 5 * 1024 * 1024;
+// The most this reads of a Google, Outlook or iCloud link, most of which it
+// then drops (calendarTrimmer below).
+const MAX_LINK_BYTES = 50 * 1024 * 1024;
 const OUTLOOK_HOSTS = new Set(['outlook.office365.com', 'outlook.office.com', 'outlook.live.com']);
 
 /** The feed address, cleaned up, or null when it is not one this will fetch. */
@@ -62,6 +74,99 @@ export function feedAddress(raw) {
   const icloud = /^p\d{1,3}-(caldav|calendars)\.icloud\.com$/.test(host) && /^\/published\/\d{1,2}\/[A-Za-z0-9_-]{16,}$/.test(u.pathname);
   if (!canvas && !googleCal && !outlook && !icloud) return null;
   return u.href;
+}
+
+/** Is this address a Canvas calendar feed (rather than a Google, Outlook or iCloud link)? */
+const isCanvasFeed = (href) => /^\/feeds\/calendars\/[A-Za-z0-9_.-]+\.ics$/.test(new URL(href).pathname);
+
+// The lines of an event the app reads from a calendar link (calendar.js
+// readICS; sources.js fetchLinkFeed then empties the description and link).
+const EVENT_KEEPS = new Set(['UID', 'DTSTART', 'DTEND', 'DURATION', 'SUMMARY', 'RRULE', 'RDATE', 'EXDATE', 'RECURRENCE-ID', 'STATUS', 'TRANSP', 'X-MICROSOFT-CDO-BUSYSTATUS']);
+// The app keeps events from yesterday on; this keeps three days back, so a
+// time zone or a clock that is a little off never loses one.
+const KEEP_DAYS = 3;
+
+const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, '');
+/** The date (YYYYMMDD) a line like DTSTART;TZID=…:20260105T090000 gives, or null. */
+const dateOf = (line) => (line ? (String(line).match(/:(\d{8})(?:T\d{4,6}Z?)?\s*$/) || [])[1] || null : null);
+
+/** Is an event still worth sending: not over before `cutoff` (YYYYMMDD)?
+    Anything this cannot read the dates of is kept. */
+export function eventCounts(props, cutoff) {
+  if (props.RDATE) return true;
+  if (props.RRULE) {
+    const until = String(props.RRULE).match(/UNTIL=(\d{8})/i);
+    return !until || until[1] >= cutoff;
+  }
+  const start = dateOf(props.DTSTART);
+  if (!start) return true;
+  let last = dateOf(props.DTEND) || start;
+  if (!props.DTEND && props.DURATION) {
+    const m = String(props.DURATION).match(/P(?:(\d+)W)?(?:(\d+)D)?/i) || [];
+    const days = 7 * (+m[1] || 0) + (+m[2] || 0) + 1;
+    last = ymd(new Date(Date.UTC(+start.slice(0, 4), +start.slice(4, 6) - 1, +start.slice(6, 8) + days)));
+  }
+  // A changed single time of a repeating event: kept while either its new
+  // time or the time it replaces is still to come, since the app needs it to
+  // leave that time out of the repeats.
+  const was = dateOf(props['RECURRENCE-ID']);
+  return last >= cutoff || (was != null && was >= cutoff);
+}
+
+/**
+ * Reads a calendar a piece at a time and keeps only what the app needs from
+ * a calendar link (see the top of this file). add(text) takes the next piece,
+ * size is how much is kept so far, and end() gives back the calendar.
+ */
+export function calendarTrimmer(now = new Date()) {
+  const cutoff = ymd(new Date(+now - KEEP_DAYS * 24 * 3600e3));
+  const kept = [];
+  let size = 0, rest = '', line = null, event = null;
+  const keep = (l) => { kept.push(l); size += l.length + 2; };
+  // One whole (unfolded) line: outside an event it is kept as it is; inside
+  // one, only the lines the app reads, and nothing from a part nested in it
+  // (a reminder); at the end the event is kept if it is not over.
+  const take = (l) => {
+    if (!event) {
+      if (/^BEGIN:VEVENT\s*$/i.test(l)) event = { lines: [l], props: {}, depth: 0 };
+      else keep(l);
+      return;
+    }
+    if (/^END:VEVENT\s*$/i.test(l)) {
+      if (eventCounts(event.props, cutoff)) { event.lines.forEach(keep); keep(l); }
+      event = null;
+      return;
+    }
+    if (/^BEGIN:/i.test(l)) { event.depth++; return; }
+    if (/^END:/i.test(l)) { event.depth = Math.max(0, event.depth - 1); return; }
+    if (event.depth) return;
+    const name = (l.match(/^[A-Za-z0-9-]+/) || [''])[0].toUpperCase();
+    if (!EVENT_KEEPS.has(name)) return;
+    event.lines.push(l);
+    if (!(name in event.props)) event.props[name] = l;
+  };
+  // Lines arrive folded (a long line goes on in lines that start with a space
+  // or a tab); each is joined up before it is looked at.
+  const physical = (p) => {
+    if (line !== null && (p[0] === ' ' || p[0] === '\t')) { line += p.slice(1); return; }
+    if (line !== null) take(line);
+    line = p;
+  };
+  return {
+    get size() { return size; },
+    add(text) {
+      const parts = (rest + text).split(/\r?\n/);
+      rest = parts.pop();
+      for (const p of parts) physical(p);
+    },
+    end() {
+      if (rest) physical(rest);
+      rest = '';
+      if (line !== null) take(line);
+      line = null;
+      return kept.length ? `${kept.join('\r\n')}\r\n` : '';
+    }
+  };
 }
 
 /** The four numbers of an IPv4 address, or null when it is not one. */
@@ -206,7 +311,11 @@ export default async (req) => {
     const from = sourceName(address);
     if (res.status === 404 || res.status === 401 || res.status === 403) return json(404, { error: `${from} did not recognise that link. Copy it again from ${from}.` });
     if (!res.ok) return json(502, { error: `${from} answered ${res.status}. Try again later.` });
-    if (Number(res.headers.get('content-length') || 0) > MAX_BYTES) return json(502, { error: 'That calendar is too large to sync.' });
+    // A Canvas feed is passed on whole; a calendar link only in part (above).
+    const trim = isCanvasFeed(address) ? null : calendarTrimmer();
+    const limit = trim ? MAX_LINK_BYTES : MAX_BYTES;
+    const tooLarge = () => json(502, { error: trim ? 'That calendar is too large to sync, even leaving out the events that are over.' : 'That calendar is too large to sync.' });
+    if (Number(res.headers.get('content-length') || 0) > limit) return tooLarge();
     // Read a piece at a time and stop past the limit: an answer that does not
     // say its size could otherwise go on until this function runs out of memory.
     let text = '', size = 0;
@@ -217,10 +326,14 @@ export default async (req) => {
         const { done, value } = await reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > MAX_BYTES) { reader.cancel().catch(() => {}); return json(502, { error: 'That calendar is too large to sync.' }); }
-        text += decoder.decode(value, { stream: true });
+        if (size > limit) { reader.cancel().catch(() => {}); return tooLarge(); }
+        const piece = decoder.decode(value, { stream: true });
+        if (!trim) { text += piece; continue; }
+        trim.add(piece);
+        if (trim.size > MAX_BYTES) { reader.cancel().catch(() => {}); return tooLarge(); }
       }
-      text += decoder.decode();
+      if (trim) { trim.add(decoder.decode()); text = trim.end(); } else text += decoder.decode();
+      if (text.length > MAX_BYTES) return tooLarge();
     }
     if (!text.includes('BEGIN:VCALENDAR')) return json(502, { error: "That link didn't return a calendar." });
     return new Response(text, { status: 200, headers: { ...CORS, 'content-type': 'text/calendar; charset=utf-8', 'cache-control': 'no-store' } });

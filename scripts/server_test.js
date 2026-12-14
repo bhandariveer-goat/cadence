@@ -228,6 +228,71 @@ await test('stops reading a calendar that runs past 5 MB without saying its size
   eq(res.status, 502);
   ok(sent <= 6 * 1024 * 1024, `read ${Math.round(sent / 1048576)} MB before stopping`);
 });
+// A Google, Outlook or iCloud link holds every event the calendar ever had.
+// Regression: one a few years old ran past 5 MB and would not sync at all
+// ("That calendar is too large to sync"). Now only what the app reads is
+// passed on: events that are not over, and of each only its times, title,
+// repeats and free-or-busy.
+const GCAL = 'https://calendar.google.com/calendar/ical/me%40gmail.com/private-0123abcd/basic.ics';
+const { readICS } = await import('/src/lib/calendar.js');
+const ymdIn = (days) => new Date(Date.now() + days * 864e5).toISOString().slice(0, 10).replace(/-/g, '');
+const vevent = (days, uid, extra = []) => ['BEGIN:VEVENT', `DTSTART:${ymdIn(days)}T170000Z`, `DTEND:${ymdIn(days)}T180000Z`, `UID:${uid}`, `SUMMARY:Event ${uid}`, ...extra, 'END:VEVENT'].join('\r\n');
+const bigPast = (mb) => {
+  const parts = ['BEGIN:VCALENDAR\r\nVERSION:2.0\r\n'];
+  const one = (i) => `${vevent(-400 - (i % 2000), `old${i}`, [`DESCRIPTION:${'Notes from the meeting. '.repeat(20)}`])}\r\n`;
+  for (let i = 0, size = 0; size < mb * 1048576; i++) { const e = one(i); parts.push(e); size += e.length; }
+  return parts;
+};
+await test('syncs a Google Calendar link with years of past events, passing on only what is coming up', async () => {
+  const parts = bigPast(8);
+  parts.push(`${vevent(2, 'soon', ['DESCRIPTION:Bring the permission slip', 'ATTENDEE;CN=coach@school.org:mailto:coach@school.org', 'LOCATION:Gym', 'BEGIN:VALARM', 'ACTION:DISPLAY', 'TRIGGER:-PT30M', 'END:VALARM'])}\r\n`);
+  parts.push(`${['BEGIN:VEVENT', 'DTSTART:20200907T220000Z', 'DTEND:20200908T000000Z', 'RRULE:FREQ=WEEKLY;BYDAY=MO', 'UID:weekly', 'SUMMARY:Practice', 'END:VEVENT'].join('\r\n')}\r\n`);
+  parts.push('END:VCALENDAR\r\n');
+  const whole = parts.join('');
+  route = feedRoute((call) => (call.url === GCAL ? new Response(whole) : null));
+  const res = await askFeed({ url: GCAL });
+  eq(res.status, 200);
+  const text = await res.text();
+  ok(text.length < 4096, `${text.length} characters passed on`);
+  ok(text.includes('UID:soon') && text.includes('UID:weekly'), 'what is coming up is there');
+  for (const gone of ['UID:old', 'permission slip', 'coach@school.org', 'LOCATION:Gym', 'VALARM']) ok(!text.includes(gone), `${gone} was passed on`);
+  const opts = { horizonDays: 30, singleHorizonDays: 30 };
+  const plain = (events) => JSON.stringify(events.map((e) => ({ ...e, description: '', url: '' })));
+  eq(plain(readICS(text, opts).events), plain(readICS(whole, opts).events), 'the events the app reads');
+});
+await test('reads a calendar link that says it is over 5 MB, and turns away one over 50 MB', async () => {
+  route = feedRoute((call) => (call.url === GCAL ? new Response(ICS, { headers: { 'content-length': String(6 * 1024 * 1024) } }) : null));
+  eq((await askFeed({ url: GCAL })).status, 200);
+  route = feedRoute((call) => (call.url === GCAL ? new Response(ICS, { headers: { 'content-length': String(51 * 1024 * 1024) } }) : null));
+  eq((await askFeed({ url: GCAL })).status, 502);
+});
+await test('stops reading a calendar link that runs past 50 MB without saying its size', async () => {
+  let sent = 0;
+  const chunk = new TextEncoder().encode(`${vevent(-900, 'past', [`DESCRIPTION:${'X'.repeat(256 * 1024)}`])}\r\n`);
+  route = feedRoute((call) => (call.url === GCAL ? new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode('BEGIN:VCALENDAR\r\n')); },
+    pull(c) { if (sent > 200 * 1024 * 1024) { c.close(); return; } sent += chunk.length; c.enqueue(chunk); }
+  })) : null));
+  const res = await askFeed({ url: GCAL });
+  eq(res.status, 502);
+  ok(sent <= 51 * 1024 * 1024, `read ${Math.round(sent / 1048576)} MB before stopping`);
+});
+await test('turns away a calendar link with over 5 MB still to come, before reading it all', async () => {
+  let sent = 0, i = 0;
+  route = feedRoute((call) => (call.url === GCAL ? new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode('BEGIN:VCALENDAR\r\n')); },
+    pull(c) { if (sent > 40 * 1024 * 1024) { c.close(); return; } const e = new TextEncoder().encode(`${vevent(5, `future${i++}`, [`SUMMARY:${'Y'.repeat(2000)}`])}\r\n`); sent += e.length; c.enqueue(e); }
+  })) : null));
+  const res = await askFeed({ url: GCAL });
+  eq(res.status, 502);
+  ok(/too large/.test((await res.json()).error), 'says it is too large');
+  ok(sent <= 7 * 1024 * 1024, `read ${Math.round(sent / 1048576)} MB before stopping`);
+});
+await test('still passes on a Canvas feed whole, past assignments and all', async () => {
+  const canvas = `BEGIN:VCALENDAR\r\n${vevent(-60, 'late-essay', ['DESCRIPTION:Essay draft', 'URL:https://nueva.instructure.com/courses/1/assignments/2'])}\r\nEND:VCALENDAR\r\n`;
+  route = feedRoute(() => new Response(canvas));
+  eq(await (await askFeed({ url: FEED })).text(), canvas);
+});
 await test('gives up on a calendar that never answers', async () => {
   route = feedRoute(hang);
   eq((await askFeed({ url: FEED })).status, 504);
