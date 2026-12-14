@@ -720,6 +720,15 @@ await test('an email is read like Gmail: the sender, the subject, the plain text
   ok(!e.text.includes('Game Friday'), 'the hidden HTML copy is not read');
   ok(!e.text.includes('JVBER'), 'the attachment is not opened');
 });
+await test('an HTML-only email is read as its words, not its styling or hidden text', async () => {
+  const raw = CRLF(['From: coach@school.org', 'Subject: Practice', 'Content-Type: text/html; charset=utf-8', '',
+    '<html><head><style>' + '.a{color:red} '.repeat(600) + '</style></head><body><!-- game Friday 9 pm --><div style="display:none">Game Friday at 9 pm.</div>',
+    '<p>Hi&nbsp;team,</p><p>Practice is moved to Thursday from 4:30 pm to 6 pm.</p></body></html>', '']);
+  const e = fwd.readEmail(raw);
+  eq(e.text, 'Hi team,\n\nPractice is moved to Thursday from 4:30 pm to 6 pm.');
+  const events = await fwd.eventsIn(e, await fwd.emailId(e, raw), { now: NOW });
+  eq(events.map((x) => [x.mail.date, x.mail.startTime]), [['2026-12-17', '16:30']]);
+});
 await test('the events in it: found by the rules, in the student\'s time, with the sentence they came from, and never the email', async () => {
   const e = fwd.readEmail(COACH);
   const id = await fwd.emailId(e, COACH);

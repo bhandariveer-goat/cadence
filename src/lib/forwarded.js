@@ -65,6 +65,36 @@ function undoTransfer(body, encoding) {
   return body;
 }
 
+const ENTITIES = { nbsp: ' ', amp: '&', quot: '"', apos: "'", '#39': "'", rsquo: '’', lsquo: '‘', ndash: '–', mdash: '-' };
+
+/**
+ * The words of an HTML email, for a server with no browser to render it: what
+ * is never shown (head, styles, scripts, comments, elements styled away) is
+ * cut out, each block starts a new line, and the tags are dropped.
+ */
+export function htmlWords(html) {
+  return String(html)
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(head|style|script|title|template|svg|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<(\w+)\b[^>]*\bstyle\s*=\s*"[^"]*(?:display\s*:\s*none|visibility\s*:\s*hidden)[^"]*"[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<\/?(p|div|br|li|ul|ol|tr|table|h[1-6]|section|article|blockquote)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&(#?\w+);/g, (whole, name) => ENTITIES[name.toLowerCase()] ?? ' ')
+    .replace(/[ \t ]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** A string as the bytes of its UTF-8 form, one character per byte. */
+const utf8 = (text) => Array.from(new TextEncoder().encode(text), (c) => String.fromCharCode(c)).join('');
+
+/** An HTML part's bytes, in its own character set, as UTF-8 plain words. */
+function htmlBytesAsWords(bytes, type) {
+  const charset = (/charset\s*=\s*"?([^";\s]+)/i.exec(type)?.[1] || 'utf-8').toLowerCase();
+  const raw = Uint8Array.from(bytes, (c) => c.charCodeAt(0));
+  let html;
+  try { html = new TextDecoder(charset).decode(raw); } catch { html = new TextDecoder().decode(raw); }
+  return utf8(htmlWords(html));
+}
+
 /**
  * One MIME part, in the shape Gmail's API gives (what sources/gmail.js reads):
  * {mimeType, filename, headers, body: {data, size}, parts}. A plain-text copy
@@ -98,7 +128,12 @@ export function parsePart(bin, depth = 0, budget = { parts: 0 }) {
     }
     return part;
   }
-  const bytes = undoTransfer(body, headerOf(headers, 'content-transfer-encoding'));
+  let bytes = undoTransfer(body, headerOf(headers, 'content-transfer-encoding'));
+  if (mimeType === 'text/html' && !part.filename && !/^\s*attachment/i.test(disposition)) {
+    bytes = htmlBytesAsWords(bytes, type);
+    part.mimeType = 'text/plain';
+    part.headers = [...headers.filter((h) => h.name.toLowerCase() !== 'content-type'), { name: 'Content-Type', value: 'text/plain; charset=utf-8' }];
+  }
   part.body = { data: bytes ? b64(bytes) : '', size: bytes.length };
   return part;
 }
